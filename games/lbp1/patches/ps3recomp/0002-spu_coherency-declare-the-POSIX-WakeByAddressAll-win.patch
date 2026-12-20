@@ -1,0 +1,26 @@
+From 775049209374c4be1a9cb85bfeb02b87e949d838 Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:36:58 +0000
+Subject: [PATCH 2/4] spu_coherency: declare the POSIX WakeByAddressAll
+ (win32_compat.c) so Linux builds
+
+---
+ runtime/spu/spu_coherency.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
+index 7478f550..c3903238 100644
+--- a/runtime/spu/spu_coherency.c
++++ b/runtime/spu/spu_coherency.c
+@@ -72,6 +72,8 @@ void spu_lockline_unlock(void) { atomic_flag_clear_explicit(&g_lockline, memory_
+ #else
+ #include <pthread.h>
+ #include <time.h>
++/* runtime/platform/win32_compat.c: the futex-backed POSIX WakeByAddressAll */
++void WakeByAddressAll(void* address);
+ /* Every SPU reservation and every PPU coherent store takes this one lock, so
+  * it is acquired very often and held very briefly (a line copy and a short
+  * list walk). But its owner is an ordinary host thread: with more guest
+-- 
+2.56.1
+

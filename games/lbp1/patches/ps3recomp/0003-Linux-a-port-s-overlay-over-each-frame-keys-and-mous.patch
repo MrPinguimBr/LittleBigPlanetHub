@@ -1,0 +1,431 @@
+From dd7da91d008a367795c5a489341287379a74141f Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 02:04:22 +0000
+Subject: [PATCH 3/4] Linux: a port's overlay over each frame, keys and mouse
+ to the port, SDL pads in XInput terms, and an exit that doesn't race the RSX
+ thread
+
+---
+ include/ps3emu/host_options.h   |  17 ++-
+ libs/input/cellPad.c            |  49 ++++++++-
+ libs/system/cellSysutil.c       |   3 +-
+ libs/system/sysPrxForUser.c     |  24 ++++-
+ libs/video/rsx_vulkan_backend.c | 181 ++++++++++++++++++++++++++++++++
+ 5 files changed, 267 insertions(+), 7 deletions(-)
+
+diff --git a/include/ps3emu/host_options.h b/include/ps3emu/host_options.h
+index b3af133c..dda51762 100644
+--- a/include/ps3emu/host_options.h
++++ b/include/ps3emu/host_options.h
+@@ -42,16 +42,27 @@ typedef struct {
+     volatile uint8_t pad_lx, pad_ly, pad_rx, pad_ry;
+     /* nonzero: a file the title opens is treated as missing */
+     int  (*file_hidden)(const char* host_path);
++    /* The mouse in the game's window (SDL window, Linux): what 1 is a left
++     * click at x, y (drawable pixels), 2 the wheel (y: +1 up, -1 down).
++     * Nonzero when it's dealt with. */
++    int  (*mouse)(int what, int x, int y);
+ } ps3_host_options;
+ 
+ extern ps3_host_options g_ps3_host_options;
+ 
+-#ifdef _WIN32
+-/* The Vulkan window (HWND) or NULL, whether it is full screen, and a request
+- * to change that from any thread. */
++/* The Vulkan window (HWND on Windows, SDL_Window* elsewhere) or NULL, whether
++ * it is full screen, and a request to change that from any thread. */
+ void* rsx_vulkan_window_handle(void);
+ int   rsx_vulkan_window_fullscreen(void);
+ void  rsx_vulkan_window_set_fullscreen(int on);
++#ifndef _WIN32
++/* SDL window (Linux): whether it has the keyboard, its drawable size, and a
++ * picture shown over every frame: ARGB pixels (0xAARRGGBB, taken as opaque),
++ * w x h at x, y in drawable pixels; w == 0 takes it away. The pixels are
++ * copied, so the caller's buffer is free again at once. */
++int   rsx_vulkan_window_focused(void);
++void  rsx_vulkan_window_size(int* w, int* h);
++void  rsx_vulkan_overlay_set(const uint32_t* argb, int w, int h, int x, int y);
+ #endif
+ 
+ #ifdef __cplusplus
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index 05631194..24429d02 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -635,8 +635,8 @@ int ps3_pad_sony_state(int n, XINPUT_STATE* out) { return sony_get(n, out); }
+ 
+ #endif /* PAD_BACKEND_XINPUT */
+ 
+-#if !PAD_BACKEND_XINPUT
+-int ps3_pad_playstation(void) { return 0; }   /* SDL names the pad itself */
++#if !PAD_BACKEND_XINPUT && !PAD_BACKEND_SDL2
++int ps3_pad_playstation(void) { return 0; }
+ #endif
+ 
+ /* ---------------------------------------------------------------------------
+@@ -790,11 +790,39 @@ static void pad_poll_sdl2(void)
+         if (!gc) {
+             pad_host_release(&s_host_state[i]);
+             memset(&s_rumble[i], 0, sizeof s_rumble[i]);
++            s_host_raw[i].connected = 0;
+             continue;
+         }
+ 
+         s_host_state[i].connected = 1;
+ 
++        /* The pad as XInput would give it (XINPUT_GAMEPAD_* buttons, up
++         * positive), for a port's own button layout (pad_map) and menu, as
++         * on Windows. */
++        {
++            static const struct { SDL_GameControllerButton b; u16 x; } xb[] = {
++                { SDL_CONTROLLER_BUTTON_DPAD_UP, 0x0001 }, { SDL_CONTROLLER_BUTTON_DPAD_DOWN, 0x0002 },
++                { SDL_CONTROLLER_BUTTON_DPAD_LEFT, 0x0004 }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 0x0008 },
++                { SDL_CONTROLLER_BUTTON_START, 0x0010 }, { SDL_CONTROLLER_BUTTON_BACK, 0x0020 },
++                { SDL_CONTROLLER_BUTTON_LEFTSTICK, 0x0040 }, { SDL_CONTROLLER_BUTTON_RIGHTSTICK, 0x0080 },
++                { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 0x0100 }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 0x0200 },
++                { SDL_CONTROLLER_BUTTON_A, 0x1000 }, { SDL_CONTROLLER_BUTTON_B, 0x2000 },
++                { SDL_CONTROLLER_BUTTON_X, 0x4000 }, { SDL_CONTROLLER_BUTTON_Y, 0x8000 },
++            };
++            u16 x = 0;
++            for (unsigned k = 0; k < sizeof xb / sizeof xb[0]; k++)
++                if (SDL_GameControllerGetButton(gc, xb[k].b)) x |= xb[k].x;
++            const int ly = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
++            const int ry = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTY);
++            s_host_raw[i] = (ps3_host_pad){
++                1, x,
++                (u8)(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7),
++                (u8)(SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7),
++                SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX), (int16_t)(ly == -32768 ? 32767 : -ly),
++                SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_RIGHTX), (int16_t)(ry == -32768 ? 32767 : -ry),
++            };
++        }
++
+         /* Keep a rumble the title set going (see PAD_RUMBLE_HOLD_MS). */
+         if (s_rumble[i].sent_ms && pad_now_ms() - s_rumble[i].sent_ms >= PAD_RUMBLE_RENEW_MS)
+             pad_sdl_rumble_send(i);
+@@ -847,6 +875,15 @@ static void pad_poll_sdl2(void)
+     }
+ }
+ 
++/* a PlayStation pad on port 0: a port's menu shows its buttons' names */
++int ps3_pad_playstation(void)
++{
++    SDL_GameController* gc = s_sdl_controllers[0];
++    if (!gc) return 0;
++    const SDL_GameControllerType t = SDL_GameControllerGetType(gc);
++    return t == SDL_CONTROLLER_TYPE_PS3 || t == SDL_CONTROLLER_TYPE_PS4 || t == SDL_CONTROLLER_TYPE_PS5;
++}
++
+ static void pad_init_backend(void)
+ {
+     if (!s_sdl_inited) {
+@@ -972,6 +1009,14 @@ static void pad_poll_backend(void)
+     pad_unlock();
+ }
+ 
++/* A fresh read of the host's controllers for a port's own menu, which runs on
++ * a thread of its own and may want one while the title is paused and not
++ * reading the pad itself. Same rate limit and lock as the title's reads. */
++void ps3_pad_poll_host(void)
++{
++    if (s_pad_initialized) pad_poll_backend();
++}
++
+ /* ---------------------------------------------------------------------------
+  * API implementations
+  * -----------------------------------------------------------------------*/
+diff --git a/libs/system/cellSysutil.c b/libs/system/cellSysutil.c
+index d4348d3d..b90abff2 100644
+--- a/libs/system/cellSysutil.c
++++ b/libs/system/cellSysutil.c
+@@ -779,7 +779,8 @@ static void* host_quit_thread(void* unused)
+     printf("[quit] the game did not exit on its own; ending it (save in flight: %s, waited %d ms) -> exit 0\n",
+            ps3_savedata_busy() ? "yes, gave up" : "no", waited);
+     fflush(NULL);
+-    exit(0);
++    extern void ps3_host_exit(int code);   /* sysPrxForUser.c: ends the process without racing the RSX thread */
++    ps3_host_exit(0);
+ #ifdef _WIN32
+     return 0;
+ #else
+diff --git a/libs/system/sysPrxForUser.c b/libs/system/sysPrxForUser.c
+index a6d49ec7..dbc8f47e 100644
+--- a/libs/system/sysPrxForUser.c
++++ b/libs/system/sysPrxForUser.c
+@@ -16,6 +16,10 @@
+ #include <string.h>
+ #include <stdlib.h>
+ #include <ctype.h>
++#if defined(__linux__)
++#include <unistd.h>   /* _exit */
++#endif
++void ps3_host_exit(int code);
+ #include "ps3emu/log_first.h"
+ #include "ps3emu/ps3_trace.h"   /* PS3RECOMP_TRACE: lwmutex / lwcond waits */
+ 
+@@ -198,7 +202,25 @@ void sys_process_exit(s32 exitcode)
+ #endif
+         }
+     }
+-    exit(exitcode);
++    ps3_host_exit(exitcode);
++}
++
++/* The end of the process once the title is done. On Linux exit() runs the GPU
++ * driver's own teardown while the RSX thread may still be inside a Vulkan call
++ * (presenting, or still opening the window when a title quits at once), and
++ * that thread then crashes in the half-torn-down driver: a segfault for every
++ * quit. Windows' ExitProcess stops the other threads first; here the logs are
++ * flushed and the process ends at once, which is the same thing. */
++void ps3_host_exit(int code)
++{
++#if defined(__linux__)
++    extern void ps3_stdio_flush(void);   /* runtime/platform/ps3_stdio.c */
++    ps3_stdio_flush();
++    fflush(NULL);
++    _exit(code);
++#else
++    exit(code);
++#endif
+ }
+ 
+ s32 sys_process_getpid(void)
+diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
+index 839286c8..40a5df2f 100644
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -2060,6 +2060,51 @@ static int vk_window_minimized(void)
+ }
+ 
+ static const char* vk_window_error(void) { return SDL_GetError(); }
++
++/* What a port's menu asks of the window (host_options.h). SDL wants its window
++ * changed on the thread that pumps its events, so a full-screen request waits
++ * for the next pump. */
++static volatile int s_vk_full_req = -1;
++void* rsx_vulkan_window_handle(void) { return s_vk.window; }
++int   rsx_vulkan_window_fullscreen(void)
++{
++    return s_vk.window && (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
++}
++void  rsx_vulkan_window_set_fullscreen(int on) { s_vk_full_req = on != 0; }
++int   rsx_vulkan_window_focused(void)
++{
++    return s_vk.window && (SDL_GetWindowFlags(s_vk.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
++}
++void  rsx_vulkan_window_size(int* w, int* h)
++{
++    *w = *h = 0;
++    if (s_vk.window) SDL_Vulkan_GetDrawableSize(s_vk.window, w, h);
++}
++
++/* An SDL key as the Windows virtual-key code a port's key_down hook takes (0: none) */
++static unsigned vk_sdl_to_vk(SDL_Keycode k)
++{
++    if (k >= SDLK_a && k <= SDLK_z) return 'A' + (unsigned)(k - SDLK_a);
++    if (k >= SDLK_0 && k <= SDLK_9) return '0' + (unsigned)(k - SDLK_0);
++    if (k >= SDLK_F1 && k <= SDLK_F12) return 0x70 + (unsigned)(k - SDLK_F1);
++    switch (k) {
++    case SDLK_BACKSPACE: return 0x08; case SDLK_TAB: return 0x09; case SDLK_RETURN: case SDLK_KP_ENTER: return 0x0D;
++    case SDLK_ESCAPE: return 0x1B; case SDLK_SPACE: return 0x20; case SDLK_PAGEUP: return 0x21;
++    case SDLK_PAGEDOWN: return 0x22; case SDLK_END: return 0x23; case SDLK_HOME: return 0x24;
++    case SDLK_LEFT: return 0x25; case SDLK_UP: return 0x26; case SDLK_RIGHT: return 0x27; case SDLK_DOWN: return 0x28;
++    case SDLK_INSERT: return 0x2D; case SDLK_DELETE: return 0x2E;
++    default: return 0;
++    }
++}
++
++/* window pixels (SDL's mouse) to drawable ones (the swapchain's), for HiDPI */
++static void vk_mouse_to_drawable(int* x, int* y)
++{
++    int ww = 0, wh = 0, dw = 0, dh = 0;
++    SDL_GetWindowSize(s_vk.window, &ww, &wh);
++    SDL_Vulkan_GetDrawableSize(s_vk.window, &dw, &dh);
++    if (ww > 0 && wh > 0) { *x = *x * dw / ww; *y = *y * dh / wh; }
++}
+ #endif
+ 
+ /* 0 on success, 1 when the window has no drawable area right now (the old swapchain is kept), -1 on failure. */
+@@ -2067,6 +2112,7 @@ static const char* vk_window_error(void) { return SDL_GetError(); }
+  * refresh. Without vsync a newer picture replaces one still waiting (mailbox),
+  * or is shown at once. */
+ static int s_vk_vsync = 1;
++static int s_vk_sc_rgba;   /* the swapchain is R8G8B8A8 (an overlay's ARGB is swapped into it) */
+ static VkPresentModeKHR vk_present_mode(void)
+ {
+     s_vk_vsync = g_ps3_host_options.vsync;
+@@ -2173,6 +2219,7 @@ static int vk_create_swapchain(void)
+ 
+     s_vk.sc_extent = ext;
+     s_vk.sc_count = n;
++    s_vk_sc_rgba = fmt.format == VK_FORMAT_R8G8B8A8_UNORM || fmt.format == VK_FORMAT_R8G8B8A8_SRGB;
+     VK_LOG("window swapchain %ux%u, %u images, format %d\n", ext.width, ext.height, n, (int)fmt.format);
+     return 0;
+ }
+@@ -2222,6 +2269,104 @@ static vk_rect vk_window_fit(void)
+     return r;
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * Overlay: a port's own picture (a settings menu, a frame counter) copied over
++ * every frame shown in the window, after the game's picture. A copy, so it is
++ * opaque: the port composes it over black itself. One staging buffer per
++ * swapchain image: an image handed back by the acquire is done being shown, so
++ * the copy that last wrote it, and read its buffer, is done too.
++ * -------------------------------------------------------------------------*/
++static pthread_mutex_t s_ov_mu = PTHREAD_MUTEX_INITIALIZER;
++static volatile int s_ov_dirty;          /* changed since it was last shown */
++static volatile double s_ov_shown_at;    /* when a frame last went to the window */
++static uint32_t* s_ov_px;
++static int s_ov_w, s_ov_h, s_ov_x, s_ov_y, s_ov_cap;
++static vk_buffer s_ov_buf[8], s_ov_old[8];
++
++void rsx_vulkan_overlay_set(const uint32_t* argb, int w, int h, int x, int y)
++{
++    pthread_mutex_lock(&s_ov_mu);
++    if (!argb || w <= 0 || h <= 0) s_ov_w = 0;
++    else {
++        if (w * h > s_ov_cap) {
++            uint32_t* p = (uint32_t*)realloc(s_ov_px, (size_t)w * (size_t)h * 4);
++            if (!p) { s_ov_w = 0; pthread_mutex_unlock(&s_ov_mu); return; }
++            s_ov_px = p; s_ov_cap = w * h;
++        }
++        memcpy(s_ov_px, argb, (size_t)w * (size_t)h * 4);
++        s_ov_w = w; s_ov_h = h; s_ov_x = x; s_ov_y = y;
++    }
++    s_ov_dirty = 1;
++    pthread_mutex_unlock(&s_ov_mu);
++}
++
++/* swapchain image `idx` is in TRANSFER_DST_OPTIMAL with the game's picture in it */
++static void vk_record_overlay(VkCommandBuffer cb, u32 idx)
++{
++    if (idx >= 8) return;
++    if (s_ov_old[idx].buf) {   /* outgrown last time this image was shown, so no longer read */
++        vk_buffer* o = &s_ov_old[idx];
++        if (o->ptr) pvkUnmapMemory(s_vk.device, o->mem);
++        pvkDestroyBuffer(s_vk.device, o->buf, NULL);
++        pvkFreeMemory(s_vk.device, o->mem, NULL);
++        memset(o, 0, sizeof *o);
++    }
++    pthread_mutex_lock(&s_ov_mu);
++    s_ov_dirty = 0;
++    { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); s_ov_shown_at = (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
++    int x = s_ov_x, y = s_ov_y, w = s_ov_w, h = s_ov_h;
++    const int sw = (int)s_vk.sc_extent.width, sh = (int)s_vk.sc_extent.height;
++    if (w <= 0 || x >= sw || y >= sh || x + w <= 0 || y + h <= 0) { pthread_mutex_unlock(&s_ov_mu); return; }
++    const int cx0 = x < 0 ? -x : 0, cy0 = y < 0 ? -y : 0;   /* the part inside the window */
++    const int cw = (x + w > sw ? sw - x : w) - cx0, ch = (y + h > sh ? sh - y : h) - cy0;
++    if (cw <= 0 || ch <= 0) { pthread_mutex_unlock(&s_ov_mu); return; }
++    const VkDeviceSize need = (VkDeviceSize)cw * (VkDeviceSize)ch * 4;
++    vk_buffer* b = &s_ov_buf[idx];
++    if (b->size < need) {
++        if (b->buf) s_ov_old[idx] = *b;
++        memset(b, 0, sizeof *b);
++        if (vk_create_host_buffer(b, need, VK_BUFFER_USAGE_TRANSFER_SRC_BIT) != 0 || !b->coherent) {
++            /* never used by the GPU: gone at once (no coherent memory: no overlay) */
++            if (b->ptr) pvkUnmapMemory(s_vk.device, b->mem);
++            if (b->buf) pvkDestroyBuffer(s_vk.device, b->buf, NULL);
++            if (b->mem) pvkFreeMemory(s_vk.device, b->mem, NULL);
++            memset(b, 0, sizeof *b);
++            pthread_mutex_unlock(&s_ov_mu);
++            return;
++        }
++    }
++    uint32_t* out = (uint32_t*)b->ptr;
++    for (int r = 0; r < ch; r++) {
++        const uint32_t* in = s_ov_px + (size_t)(cy0 + r) * (size_t)w + (size_t)cx0;
++        uint32_t* o = out + (size_t)r * (size_t)cw;
++        if (s_vk_sc_rgba)
++            for (int c = 0; c < cw; c++) {
++                const uint32_t p = in[c];
++                o[c] = 0xFF000000u | (p & 0x0000FF00u) | (p >> 16 & 0xFFu) | (p & 0xFFu) << 16;
++            }
++        else
++            for (int c = 0; c < cw; c++) o[c] = in[c] | 0xFF000000u;
++    }
++    pthread_mutex_unlock(&s_ov_mu);
++    /* after the game's picture, which the blit just wrote */
++    VkImageMemoryBarrier wait = {
++        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
++        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++        .image = s_vk.sc_images[idx], .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
++    };
++    pvkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++                          0, 0, NULL, 0, NULL, 1, &wait);
++    VkBufferImageCopy region = {
++        .bufferOffset = 0, .bufferRowLength = 0, .bufferImageHeight = 0,
++        .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
++        .imageOffset = { x + cx0, y + cy0, 0 },
++        .imageExtent = { (u32)cw, (u32)ch, 1 },
++    };
++    pvkCmdCopyBufferToImage(cb, b->buf, s_vk.sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
++}
++
+ /* Record the blit of the offscreen target into swapchain image `idx`
+  * (letterboxed to the frame's aspect ratio), leaving it in PRESENT_SRC. */
+ static void vk_record_window_blit(VkCommandBuffer cb, u32 idx)
+@@ -2259,6 +2404,7 @@ static void vk_record_window_blit(VkCommandBuffer cb, u32 idx)
+     pvkCmdBlitImage(cb, s_vk.color.img, VK_IMAGE_LAYOUT_GENERAL,
+                     s_vk.sc_images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     1, &blit, VK_FILTER_LINEAR);
++    vk_record_overlay(cb, idx);
+     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+     b.dstAccessMask = 0;
+     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+@@ -5531,8 +5677,30 @@ int rsx_vulkan_backend_pump_messages(void)
+ #else
+     if (!s_vk.windowed) return 0;
+     int quit = 0;
++    if (s_vk_full_req >= 0 && s_vk.window) {   /* asked for by a port's menu */
++        const int want = s_vk_full_req;
++        s_vk_full_req = -1;
++        if (want != rsx_vulkan_window_fullscreen() &&
++            SDL_SetWindowFullscreen(s_vk.window, want ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) == 0)
++            SDL_ShowCursor(want ? SDL_DISABLE : SDL_ENABLE);
++        s_vk_resized = 1;
++    }
+     SDL_Event e;
+     while (SDL_PollEvent(&e)) {
++        /* a port's own keys first (its menu takes F1 and Esc), as WM_KEYDOWN does on Windows */
++        if (e.type == SDL_KEYDOWN && !e.key.repeat && g_ps3_host_options.key_down) {
++            const unsigned vk = vk_sdl_to_vk(e.key.keysym.sym);
++            if (vk && g_ps3_host_options.key_down(vk)) continue;
++        }
++        if (g_ps3_host_options.mouse && s_vk.window) {
++            if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
++                int x = e.button.x, y = e.button.y;
++                vk_mouse_to_drawable(&x, &y);
++                if (g_ps3_host_options.mouse(1, x, y)) continue;
++            } else if (e.type == SDL_MOUSEWHEEL && e.wheel.y) {
++                if (g_ps3_host_options.mouse(2, 0, e.wheel.y > 0 ? 1 : -1)) continue;
++            }
++        }
+         if (e.type == SDL_QUIT) quit = 1;
+         else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) quit = 1;
+         else if (e.type == SDL_KEYDOWN && !e.key.repeat && s_vk.window &&
+@@ -5549,6 +5717,19 @@ int rsx_vulkan_backend_pump_messages(void)
+             s_vk_resized = 1;
+         }
+     }
++    /* The overlay changed while no frame is coming (the title paused for a
++     * port's menu, or a load): the last picture goes to the window again with
++     * it. The pump runs on the thread that presents, so nothing else is
++     * presenting meanwhile. */
++    if (s_ov_dirty && s_vk.swapchain && s_vk.presented) {
++        struct timespec t;
++        clock_gettime(CLOCK_MONOTONIC, &t);
++        if ((double)t.tv_sec + (double)t.tv_nsec * 1e-9 - s_ov_shown_at > 0.1) {
++            pthread_mutex_lock(&s_vk.present_mu);
++            vk_present_window();
++            pthread_mutex_unlock(&s_vk.present_mu);
++        }
++    }
+     return quit ? -1 : 0;
+ #endif
+ }
+-- 
+2.56.1
+

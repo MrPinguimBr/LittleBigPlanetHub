@@ -1,0 +1,126 @@
+From 91d3b1c99522e351f7f9f5ed1ccbf09b261748f1 Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:36:59 +0000
+Subject: [PATCH 3/6] Linux: pick a language the game has (it closes on pt-BR),
+ README section, lighter job estimate
+
+---
+ README.md            | 20 ++++++++++++++++++++
+ src/port/defaults.c  | 40 ++++++++++++++++++++++++++++++++++++++++
+ tools/build-linux.sh |  4 ++--
+ 3 files changed, 62 insertions(+), 2 deletions(-)
+
+diff --git a/README.md b/README.md
+index aca23d9..b6395ef 100644
+--- a/README.md
++++ b/README.md
+@@ -106,6 +106,26 @@ prompt in this folder:
+ 4. Optional, about a quarter faster: a build from counts of a real run, described in
+    [docs/WINDOWS.md](docs/WINDOWS.md#a-faster-build).
+ 
++## Building on Linux
++
++Needs clang, CMake, Ninja, Python 3, the Vulkan headers, SDL2 and glslang
++(Arch/CachyOS: `sudo pacman -S --needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang`),
++and the PS3 firmware installed in RPCS3 (found in `~/.config/rpcs3` or the Flatpak's folder;
++otherwise set `PS3_DEV_FLASH`).
++
++```sh
++ln -s "/path/to/your/extracted/LittleBigPlanet" disc     # the folder with PS3_GAME in it
++mkdir -p game && cp /path/to/EBOOT.elf game/EBOOT.elf    # your disc's EBOOT.BIN, decrypted
++bash tools/build-linux.sh                                # lift (once) and compile
++./run.sh
++```
++
++It renders with Vulkan in an SDL window (X11 or Wayland), with the game's own shaders, and the
++pad and sound go through SDL2. The game has no Brazilian Portuguese, and closes itself when asked
++for it: on a computer set to a language it doesn't have, the port asks for one it has
++(Portugal's Portuguese for Brazil's, English otherwise). `PS3_LANG=en ./run.sh` picks one by hand.
++The F1 menu, cheats, save backups, unlocks and community levels are Windows-only so far.
++
+ ## Building on macOS
+ 
+ For a Mac, [benjidotsh's original](https://github.com/benjidotsh/LittleBigRecomp) is the one to use:
+diff --git a/src/port/defaults.c b/src/port/defaults.c
+index 5d41e55..0efdeeb 100644
+--- a/src/port/defaults.c
++++ b/src/port/defaults.c
+@@ -2,6 +2,8 @@
+  * Before every other constructor, because some read theirs there. */
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <ctype.h>
++#include <string.h>
+ #ifdef _WIN32
+ #include <windows.h>
+ #endif
+@@ -16,11 +18,49 @@ static void use(const char* name, const char* value)
+ #endif
+ }
+ 
++/* The game's languages (the discs list En, Ja, Fr, De, Es, It, Nl, Pt, Sv, No,
++ * Da, Fi, Zh, Ko). Asked for one it doesn't have -- Brazilian Portuguese, which
++ * the PS3 only got later, among them -- it closes itself right after loading
++ * its first files. So the computer's language picks one the game has: Brazil's
++ * Portuguese is Portugal's, and anything else not on the list is English.
++ * PS3_LANG set by hand still wins. */
++static void pick_language(void)
++{
++    static const char* const has[] = { "ja", "en", "fr", "de", "es", "it", "nl", "pt", "sv", "no", "da", "fi", "zh", "ko" };
++    char code[3] = { 0 };
++#ifdef _WIN32
++    if (GetEnvironmentVariableA("PS3_LANG", NULL, 0)) return;
++    static const struct { unsigned prim; const char* code; } w[] = {
++        {0x11, "ja"}, {0x09, "en"}, {0x0C, "fr"}, {0x0A, "es"}, {0x07, "de"}, {0x10, "it"}, {0x13, "nl"},
++        {0x16, "pt"}, {0x12, "ko"}, {0x04, "zh"}, {0x0B, "fi"}, {0x1D, "sv"}, {0x06, "da"}, {0x14, "no"},
++    };
++    const unsigned prim = GetUserDefaultUILanguage() & 0x3FFu;
++    for (unsigned i = 0; i < sizeof w / sizeof w[0]; i++)
++        if (w[i].prim == prim) { memcpy(code, w[i].code, 2); break; }
++#else
++    if (getenv("PS3_LANG")) return;
++    static const char* const vars[] = { "LC_ALL", "LC_MESSAGES", "LANG" };
++    for (int i = 0; i < 3 && !code[0]; i++) {
++        const char* v = getenv(vars[i]);
++        if (!v || !v[0] || !strcmp(v, "C") || !strncmp(v, "C.", 2) || !strcmp(v, "POSIX")) continue;
++        code[0] = (char)tolower((unsigned char)v[0]);
++        code[1] = (char)tolower((unsigned char)v[1]);
++    }
++    if (!strcmp(code, "nb") || !strcmp(code, "nn")) strcpy(code, "no");
++#endif
++    int ok = 0;
++    for (unsigned i = 0; i < sizeof has / sizeof has[0]; i++) ok |= !strcmp(code, has[i]);
++    /* Chinese: the runtime's own choice between traditional and simplified */
++    if (!strcmp(code, "zh")) return;
++    use("PS3_LANG", ok ? code : "en");
++}
++
+ #ifndef _WIN32
+ __attribute__((constructor(101)))
+ #endif
+ static void lbp_defaults(void)
+ {
++    pick_language();
+     /* FMOD relocates its codec and DSP plugins into local store at run time; no
+      * static lift can exist for those addresses, so the SPU interpreter runs them. */
+     use("SPU_INTERP_UNLIFTED", "1");
+diff --git a/tools/build-linux.sh b/tools/build-linux.sh
+index a7d389f..266aaef 100755
+--- a/tools/build-linux.sh
++++ b/tools/build-linux.sh
+@@ -61,10 +61,10 @@ else
+ fi
+ 
+ # ---- build -------------------------------------------------------------------------
+-# Each lifted file is big: about 2.5 GB of memory per file being compiled.
++# Each lifted file is big: about 1 GB of memory per file being compiled.
+ if [ -z "${JOBS:-}" ]; then
+     mem_kb=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
+-    JOBS=$(( mem_kb / 2600000 )); [ "$JOBS" -lt 1 ] && JOBS=1
++    JOBS=$(( mem_kb / 1200000 )); [ "$JOBS" -lt 1 ] && JOBS=1
+     [ "$JOBS" -gt "$(nproc)" ] && JOBS=$(nproc)
+ fi
+ if [ -f build/CMakeCache.txt ] && ! grep -q 'CMAKE_CXX_COMPILER:.*clang' build/CMakeCache.txt; then
+-- 
+2.56.1
+

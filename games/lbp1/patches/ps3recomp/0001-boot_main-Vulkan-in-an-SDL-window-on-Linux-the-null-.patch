@@ -1,0 +1,51 @@
+From 036d628e6a90d3ebd8af3fc36b57be8c4d2877af Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:19:13 +0000
+Subject: [PATCH 1/4] boot_main: Vulkan in an SDL window on Linux, the null
+ backend as fallback
+
+---
+ runtime/ppu/tests/boot_main.cpp | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/runtime/ppu/tests/boot_main.cpp b/runtime/ppu/tests/boot_main.cpp
+index 59feeb36..e6bdf367 100644
+--- a/runtime/ppu/tests/boot_main.cpp
++++ b/runtime/ppu/tests/boot_main.cpp
+@@ -317,6 +317,33 @@ extern "C" int  rsx_d3d12_backend_pump_messages(void);
+ #  define rsx_backend_init    rsx_d3d12_backend_init
+ #  define rsx_backend_present rsx_d3d12_backend_present
+ #  define rsx_backend_pump    rsx_d3d12_backend_pump_messages
++#elif defined(PS3RECOMP_RSX_VULKAN) && !defined(__APPLE__)
++/* Linux built with the Vulkan backend: Vulkan in an SDL window, which runs the
++ * title's shaders on the same draw engine as Windows and Metal. The null
++ * backend's headless path stays the fallback, and PS3RECOMP_RSX_BACKEND=null
++ * picks it on purpose. */
++extern "C" int  rsx_null_backend_init(uint32_t w, uint32_t h, const char* title);
++extern "C" void rsx_null_backend_present(void);
++extern "C" int  rsx_null_backend_pump_messages(void);
++extern "C" int  rsx_vulkan_backend_init(uint32_t w, uint32_t h, const char* title);
++extern "C" void rsx_vulkan_backend_present(void);
++extern "C" int  rsx_vulkan_backend_pump_messages(void);
++static bool s_rsx_vulkan = false;
++static int rsx_backend_init(uint32_t w, uint32_t h, const char* title)
++{
++    const char* want = getenv("PS3RECOMP_RSX_BACKEND");
++    if (!want || strcmp(want, "null") != 0) {
++        s_rsx_vulkan = rsx_vulkan_backend_init(w, h, title) == 0;
++        if (s_rsx_vulkan) { fprintf(stderr, "[rsx] renderer: Vulkan\n"); return 0; }
++        fprintf(stderr, "[rsx] Vulkan could not start -- using the headless null backend\n");
++    }
++    fprintf(stderr, "[rsx] renderer: null (headless)\n");
++    return rsx_null_backend_init(w, h, title);
++}
++static void rsx_backend_present(void)
++{ if (s_rsx_vulkan) rsx_vulkan_backend_present(); else rsx_null_backend_present(); }
++static int rsx_backend_pump(void)
++{ return s_rsx_vulkan ? rsx_vulkan_backend_pump_messages() : rsx_null_backend_pump_messages(); }
+ #elif defined(__APPLE__)
+ extern "C" int  rsx_metal_backend_init(uint32_t w, uint32_t h, const char* title);
+ extern "C" void rsx_metal_backend_present(void);
+-- 
+2.56.1
+

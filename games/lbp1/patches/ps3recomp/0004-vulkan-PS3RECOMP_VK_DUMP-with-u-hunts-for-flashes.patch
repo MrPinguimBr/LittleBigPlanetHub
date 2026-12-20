@@ -1,0 +1,73 @@
+From af209f06a91f8ce534581809e8e35db982de8993 Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 09:44:44 -0300
+Subject: [PATCH 4/4] vulkan: PS3RECOMP_VK_DUMP with %u hunts for flashes
+
+---
+ libs/video/rsx_vulkan_backend.c | 43 ++++++++++++++++++++++++++++++---
+ 1 file changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
+index 40a5df2f..ea99238f 100644
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -2484,16 +2484,53 @@ static void vk_fps_report(int final)
+             r.display_fps, r.guest_fps, r.average_ms, r.p95_ms, r.worst_ms, r.age_seconds, s_vk.windowed && s_vk.swapchain ? 1 : 0);
+ }
+ 
+-static void vk_dump_ppm(const unsigned char* rgba)
++static void vk_write_ppm(const char* path, const unsigned char* rgba)
+ {
+-    FILE* f = fopen(s_vk.dump_path, "wb");
+-    if (!f) { VK_LOG("cannot open %s for the frame dump\n", s_vk.dump_path); return; }
++    FILE* f = fopen(path, "wb");
++    if (!f) { VK_LOG("cannot open %s for the frame dump\n", path); return; }
+     fprintf(f, "P6\n%u %u\n255\n", s_vk.out_w, s_vk.out_h);
+     for (size_t i = 0; i < (size_t)s_vk.out_w * s_vk.out_h; i++)
+         fwrite(rgba + i * 4, 1, 3, f);
+     fclose(f);
+ }
+ 
++/* A path with a %u in it is a flash hunt: every dumped frame is measured
++ * (share of near-white pixels, on a sparse grid) and logged as [FLASH], and
++ * the frame is written -- with the one before it, as <path>.prev -- only when
++ * that share jumps, so a whole play session can be watched for the odd
++ * bright frame without writing every frame to disk. */
++static void vk_dump_ppm(const unsigned char* rgba)
++{
++    if (!strchr(s_vk.dump_path, '%')) { vk_write_ppm(s_vk.dump_path, rgba); return; }
++    static unsigned char* prev; static size_t prev_size; static double prev_white = -1.0;
++    static u32 frame, written;
++    const size_t px = (size_t)s_vk.out_w * s_vk.out_h, bytes = px * 4;
++    u32 white = 0, n = 0; double lum = 0.0;
++    for (u32 y = 0; y < s_vk.out_h; y += 4)
++        for (u32 x = 0; x < s_vk.out_w; x += 4) {
++            const unsigned char* q = rgba + ((size_t)y * s_vk.out_w + x) * 4;
++            const u32 l = (u32)q[0] * 54u + (u32)q[1] * 183u + (u32)q[2] * 19u;   /* *256 */
++            lum += l; n++;
++            if (q[0] > 235 && q[1] > 235 && q[2] > 235) white++;
++        }
++    const double wf = n ? (double)white / n : 0.0;
++    fprintf(stderr, "[FLASH] frame=%u white=%.4f mean=%.1f\n", frame, wf, n ? lum / n / 256.0 : 0.0);
++    if (prev_white >= 0.0 && wf > 0.02 && wf > prev_white * 3.0 + 0.01 && written < 40) {
++        char path[1024];
++        snprintf(path, sizeof path, s_vk.dump_path, frame);
++        vk_write_ppm(path, rgba);
++        if (prev && prev_size == bytes) {
++            char pp[1040]; snprintf(pp, sizeof pp, "%s.prev.ppm", path);
++            vk_write_ppm(pp, prev);
++        }
++        written++;
++        fprintf(stderr, "[FLASH] jump at frame %u: %.4f -> %.4f, wrote %s\n", frame, prev_white, wf, path);
++    }
++    if (prev_size != bytes) { free(prev); prev = (unsigned char*)malloc(bytes); prev_size = prev ? bytes : 0; }
++    if (prev) memcpy(prev, rgba, bytes);
++    prev_white = wf; frame++;
++}
++
+ /* ---------------------------------------------------------------------------
+  * Present
+  *
+-- 
+2.56.1
+

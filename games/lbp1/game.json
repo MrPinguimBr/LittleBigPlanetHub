@@ -1,0 +1,10 @@
+{
+  "id": "lbp1",
+  "name": "LittleBigPlanet",
+  "status": "disponivel",
+  "upstream": "https://github.com/meandmydawgcoco-collab/LittleBigRecomp",
+  "upstream_base": "28b74f5789069315e47e3afa5a061fdd01b8cb6f",
+  "ps3recomp_base": "7558c99265c315915cbc4a905fb25d52314a09aa",
+  "title_ids": {"BCUS98148": "EUA", "BCES00141": "Europa"},
+  "default_dir": "~/recomps/LittleBigRecomp"
+}

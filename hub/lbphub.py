@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""LBP Hub: a small local control panel for the LittleBigPlanet recompilations.
+
+Runs a web server on 127.0.0.1 only and opens the panel in the browser. Every
+API call must carry the session's random token (sent in a header, which other
+sites open in the same browser cannot add), so nothing but this panel can tell
+it to build, play or move saves. Only the fixed actions below exist: there is
+no way to run an arbitrary command through it.
+
+    python3 hub/lbphub.py            # opens the panel
+    python3 hub/lbphub.py --no-open  # prints the address instead
+"""
+import json
+import os
+import secrets
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+ROOT = Path(__file__).resolve().parent.parent
+HUB = ROOT / "hub"
+GAMES = ROOT / "games"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lbphub" / "config.json"
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "lbphub"
+BACKUPS = Path.home() / "LBPHub" / "backups"
+SHADER_CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "littlebigrecomp" / "spirv"
+TOKEN = secrets.token_urlsafe(24)
+
+LOCK = threading.Lock()
+JOBS = {}      # game id -> {"name", "proc", "log", "started", "rc"}
+PLAYING = {}   # game id -> {"proc", "log", "started"}
+
+
+# ---------------------------------------------------------------- config ---
+
+def load_config():
+    try:
+        return json.loads(CONFIG.read_text())
+    except (OSError, ValueError):
+        return {"games": {}}
+
+
+def save_config(cfg):
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
+    tmp.replace(CONFIG)
+
+
+def game_defs():
+    out = []
+    for f in sorted(GAMES.glob("*/game.json")):
+        try:
+            g = json.loads(f.read_text())
+        except ValueError:
+            continue
+        g["_folder"] = f.parent
+        out.append(g)
+    return out
+
+
+def game_def(gid):
+    for g in game_defs():
+        if g["id"] == gid:
+            return g
+    raise ApiError("Jogo desconhecido.")
+
+
+def game_dir(g):
+    cfg = load_config()
+    d = cfg.get("games", {}).get(g["id"], {}).get("dir") or g.get("default_dir", "")
+    return Path(os.path.expanduser(d)) if d else None
+
+
+class ApiError(Exception):
+    pass
+
+
+# --------------------------------------------------------------- helpers ---
+
+def read_sfo(path):
+    """PARAM.SFO -> {key: value} (strings and integers)."""
+    data = Path(path).read_bytes()
+    if data[:4] != b"\0PSF":
+        return {}
+    key_tab, data_tab, count = struct.unpack_from("<III", data, 8)
+    out = {}
+    for i in range(count):
+        koff, fmt, length, _maxlen, doff = struct.unpack_from("<HHIII", data, 20 + i * 16)
+        kend = data.index(b"\0", key_tab + koff)
+        key = data[key_tab + koff:kend].decode("ascii", "replace")
+        raw = data[data_tab + doff:data_tab + doff + length]
+        out[key] = struct.unpack("<I", raw[:4])[0] if fmt == 0x0404 else raw.rstrip(b"\0").decode("utf-8", "replace")
+    return out
+
+
+def find_firmware():
+    env = os.environ.get("PS3_DEV_FLASH")
+    cands = [Path(env)] if env else []
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    cands += [xdg / "rpcs3" / "dev_flash",
+              Path.home() / ".var/app/net.rpcs3.RPCS3/config/rpcs3/dev_flash"]
+    for d in cands:
+        if (d / "sys" / "external").is_dir():
+            return str(d)
+    return None
+
+
+def dir_size(p):
+    total = 0
+    for root, _dirs, files in os.walk(p):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def disc_sfo(d):
+    for cand in (d / "disc" / "PS3_GAME" / "PARAM.SFO", d / "hdd" / "PS3_GAME" / "PARAM.SFO"):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def save_paths(d, title):
+    return (d / "hdd" / "home" / "00000001" / "savedata" / title,
+            d / "hdd" / "game" / title / "USRDIR" / "output")
+
+
+def running(gid):
+    p = PLAYING.get(gid)
+    return bool(p and p["proc"].poll() is None)
+
+
+def job_running(gid):
+    j = JOBS.get(gid)
+    return bool(j and j["proc"].poll() is None)
+
+
+def start_logged(cmd, cwd, logname, env=None):
+    STATE.mkdir(parents=True, exist_ok=True)
+    log = STATE / logname
+    fh = open(log, "wb")
+    fh.write(("$ " + " ".join(str(c) for c in cmd) + "\n").encode())
+    fh.flush()
+    proc = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd), stdout=fh, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+    fh.close()
+    return proc, log
+
+
+# ---------------------------------------------------------------- status ---
+
+def status(g):
+    gid = g["id"]
+    s = {"id": gid, "name": g["name"], "status": g.get("status", "em_breve"),
+         "subtitle": g.get("subtitle", "")}
+    if s["status"] != "disponivel":
+        return s
+    d = game_dir(g)
+    s["dir"] = str(d) if d else ""
+    installed = bool(d and (d / "CMakeLists.txt").is_file() and (d / "ps3recomp" / "runtime").is_dir())
+    s["installed"] = installed
+    s["hub_patches"] = bool(installed and (d / "src" / "port" / "lbp_posix.h").is_file())
+    exe = d / "build" / "LittleBigRecomp" if d else None
+    s["built"] = bool(exe and exe.is_file())
+    s["built_at"] = exe.stat().st_mtime if s["built"] else None
+    sfo = disc_sfo(d) if installed else None
+    s["disc"] = None
+    title = None
+    if sfo:
+        info = read_sfo(sfo)
+        title = info.get("TITLE_ID")
+        s["disc"] = {"title_id": title, "region": g.get("title_ids", {}).get(title, "?"),
+                     "version": info.get("APP_VER") or info.get("VERSION", ""),
+                     "supported": title in g.get("title_ids", {}),
+                     "path": os.path.realpath(d / "disc") if (d / "disc").exists() else str(sfo.parent.parent)}
+    eboot = d / "game" / "EBOOT.elf" if d else None
+    s["eboot"] = bool(eboot and eboot.is_file())
+    s["firmware"] = find_firmware()
+    s["save"] = None
+    if title:
+        sd, out = save_paths(d, title)
+        if sd.is_dir():
+            s["save"] = {"modified": max(f.stat().st_mtime for f in sd.iterdir()) if any(sd.iterdir()) else sd.stat().st_mtime}
+    bdir = BACKUPS / gid
+    s["backups"] = sorted(([{"name": f.name, "size": f.stat().st_size, "time": f.stat().st_mtime}
+                            for f in bdir.glob("*.tar.gz")] if bdir.is_dir() else []),
+                          key=lambda b: b["time"], reverse=True)
+    s["shader_cache"] = dir_size(SHADER_CACHE) if SHADER_CACHE.is_dir() else 0
+    s["playing"] = running(gid)
+    j = JOBS.get(gid)
+    s["job"] = {"name": j["name"], "running": j["proc"].poll() is None, "rc": j["proc"].poll(),
+                "log": j["log"].name} if j else None
+    p = PLAYING.get(gid)
+    s["play_log"] = p["log"].name if p else None
+    # The one thing to do next.
+    if not installed:
+        nxt = "setup"
+    elif not s["disc"]:
+        nxt = "disc"
+    elif not s["eboot"]:
+        nxt = "eboot"
+    elif not s["firmware"]:
+        nxt = "firmware"
+    elif not s["built"]:
+        nxt = "build"
+    else:
+        nxt = "play"
+    s["next"] = nxt
+    return s
+
+
+# --------------------------------------------------------------- actions ---
+
+def need_dir(g):
+    d = game_dir(g)
+    if not d:
+        raise ApiError("Escolha a pasta de instalação primeiro.")
+    return d
+
+
+def act(gid, action, args):
+    g = game_def(gid)
+    if g.get("status") != "disponivel":
+        raise ApiError("Esse jogo ainda não está disponível no hub.")
+    with LOCK:
+        if action == "set_dir":
+            p = Path(os.path.expanduser(str(args.get("dir", "")).strip()))
+            if not p.is_absolute():
+                raise ApiError("Use um caminho completo, começando com / ou ~.")
+            cfg = load_config()
+            cfg.setdefault("games", {}).setdefault(gid, {})["dir"] = str(p)
+            save_config(cfg)
+            return "Pasta definida."
+
+        d = need_dir(g)
+        if action in ("setup", "build") and job_running(gid):
+            raise ApiError("Já tem uma tarefa rodando para esse jogo.")
+
+        if action == "setup":
+            if d.exists():
+                raise ApiError(f"{d} já existe. Para usar uma instalação que já está aí, só defina a pasta.")
+            proc, log = start_logged(["bash", g["_folder"] / "setup.sh", d], ROOT, f"{gid}-setup.log")
+            JOBS[gid] = {"name": "setup", "proc": proc, "log": log, "started": time.time()}
+            return "Instalando…"
+
+        if action == "build":
+            if running(gid):
+                raise ApiError("Feche o jogo antes de compilar.")
+            proc, log = start_logged(["bash", "tools/build-linux.sh"], d, f"{gid}-build.log")
+            JOBS[gid] = {"name": "build", "proc": proc, "log": log, "started": time.time()}
+            return "Compilando…"
+
+        if action == "play":
+            if running(gid):
+                raise ApiError("O jogo já está aberto.")
+            if job_running(gid):
+                raise ApiError("Espere a tarefa atual terminar.")
+            if not (d / "build" / "LittleBigRecomp").is_file():
+                raise ApiError("Compile o jogo primeiro.")
+            proc, log = start_logged(["./run.sh"], d, f"{gid}-play.log")
+            PLAYING[gid] = {"proc": proc, "log": log, "started": time.time()}
+            return "Abrindo o jogo…"
+
+        if action == "stop":
+            for table in (PLAYING, JOBS):
+                e = table.get(gid)
+                if e and e["proc"].poll() is None:
+                    os.killpg(e["proc"].pid, signal.SIGINT)
+            return "Pedido para fechar enviado."
+
+        if action == "link_disc":
+            src = Path(os.path.expanduser(str(args.get("path", "")).strip()))
+            if (src / "PS3_GAME" / "PARAM.SFO").is_file():
+                pass
+            elif src.name == "PS3_GAME" and (src / "PARAM.SFO").is_file():
+                src = src.parent
+            else:
+                raise ApiError("Não achei PS3_GAME/PARAM.SFO nessa pasta. Aponte para a pasta do jogo que contém PS3_GAME.")
+            title = read_sfo(src / "PS3_GAME" / "PARAM.SFO").get("TITLE_ID")
+            if title not in g.get("title_ids", {}):
+                raise ApiError(f"Esse disco é {title}; o hub suporta {', '.join(g['title_ids'])}.")
+            link = d / "disc"
+            if link.is_symlink():
+                link.unlink()
+            elif link.exists():
+                raise ApiError(f"{link} é uma pasta de verdade, não um atalho; mova-a antes.")
+            link.symlink_to(src.resolve())
+            return f"Disco {title} ligado."
+
+        if action == "set_eboot":
+            src = Path(os.path.expanduser(str(args.get("path", "")).strip()))
+            if not src.is_file():
+                raise ApiError("Arquivo não encontrado.")
+            magic = src.open("rb").read(4)
+            if magic.startswith(b"SCE"):
+                raise ApiError("Esse EBOOT ainda está criptografado. No RPCS3: Utilities > Decrypt PS3 Binaries, e escolha o arquivo gerado (.elf).")
+            if magic != b"\x7fELF":
+                raise ApiError("Isso não parece um EBOOT descriptografado (ELF).")
+            dst = d / "game" / "EBOOT.elf"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                dst.replace(dst.with_name(f"EBOOT.elf.bak-{time.strftime('%Y%m%d-%H%M%S')}"))
+            shutil.copy2(src, dst)
+            return "EBOOT copiado. Agora é só compilar."
+
+        if action == "backup":
+            return f"Backup salvo: {backup(g, d).name}"
+
+        if action == "restore":
+            if running(gid):
+                raise ApiError("Feche o jogo antes de restaurar um save.")
+            name = Path(str(args.get("name", ""))).name
+            arc = BACKUPS / gid / name
+            if not name.endswith(".tar.gz") or not arc.is_file():
+                raise ApiError("Backup não encontrado.")
+            return restore(g, d, arc)
+
+        if action == "clear_cache":
+            if running(gid):
+                raise ApiError("Feche o jogo antes de limpar o cache.")
+            if SHADER_CACHE.is_dir():
+                shutil.rmtree(SHADER_CACHE)
+            return "Cache de shaders limpo. Ele é refeito enquanto você joga."
+
+        if action == "open_dir":
+            target = BACKUPS / gid if args.get("what") == "backups" else d
+            target.mkdir(parents=True, exist_ok=True)
+            subprocess.Popen(["xdg-open", str(target)], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return "Abrindo a pasta."
+
+    raise ApiError("Ação desconhecida.")
+
+
+def current_title(d):
+    sfo = disc_sfo(d)
+    t = read_sfo(sfo).get("TITLE_ID") if sfo else None
+    if not t:
+        raise ApiError("Ligue o disco do jogo primeiro.")
+    return t
+
+
+def backup(g, d, tag=""):
+    title = current_title(d)
+    sd, out = save_paths(d, title)
+    if not sd.is_dir() and not out.is_dir():
+        raise ApiError("Ainda não tem save para guardar.")
+    bdir = BACKUPS / g["id"]
+    bdir.mkdir(parents=True, exist_ok=True)
+    arc = bdir / f"{title}-{time.strftime('%Y-%m-%d_%H-%M-%S')}{tag}.tar.gz"
+    with tarfile.open(arc, "w:gz") as tf:
+        if sd.is_dir():
+            tf.add(sd, arcname="savedata")
+        if out.is_dir():
+            tf.add(out, arcname="output")
+    return arc
+
+
+def restore(g, d, arc):
+    title = current_title(d)
+    if not arc.name.startswith(title + "-"):
+        raise ApiError("Esse backup é de outra versão do disco.")
+    sd, out = save_paths(d, title)
+    with tarfile.open(arc, "r:gz") as tf:
+        members = tf.getmembers()
+        for m in members:
+            top = m.name.split("/", 1)[0]
+            if top not in ("savedata", "output") or m.issym() or m.islnk() or ".." in Path(m.name).parts:
+                raise ApiError("Backup com conteúdo inesperado; não restaurei nada.")
+        # Nothing is deleted: what is there now goes to a backup and to a folder aside.
+        if sd.is_dir() or out.is_dir():
+            backup(g, d, "-antes-de-restaurar")
+        aside = BACKUPS / g["id"] / f"substituido-{time.strftime('%Y-%m-%d_%H-%M-%S')}"
+        for p, n in ((sd, "savedata"), (out, "output")):
+            if p.exists():
+                aside.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(p), str(aside / n))
+        tmp = d / "hdd" / f".lbphub-restore-{os.getpid()}"
+        tmp.mkdir(parents=True, exist_ok=True)
+        tf.extractall(tmp, filter="data")
+    for src, dst in ((tmp / "savedata", sd), (tmp / "output", out)):
+        if src.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+    shutil.rmtree(tmp, ignore_errors=True)
+    return f"Save restaurado de {arc.name}. O que estava antes ficou guardado em backups."
+
+
+# ------------------------------------------------------------------ http ---
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "LBPHub"
+
+    def log_message(self, *_):
+        pass
+
+    def send(self, code, body, ctype="application/json; charset=utf-8"):
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authed(self):
+        host = self.headers.get("Host", "")
+        ok_host = host.split(":")[0] in ("127.0.0.1", "localhost")
+        return ok_host and secrets.compare_digest(self.headers.get("X-Hub-Token", ""), TOKEN)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        if url.path == "/":
+            html = (HUB / "ui.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+                             "img-src 'self' data:; frame-ancestors 'none'")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(html)
+            return
+        if not url.path.startswith("/api/"):
+            return self.send(404, {"error": "não encontrado"})
+        if not self.authed():
+            return self.send(403, {"error": "token inválido"})
+        if url.path == "/api/games":
+            return self.send(200, {"games": [status(g) for g in game_defs()]})
+        if url.path == "/api/log":
+            q = parse_qs(url.query)
+            name = Path(q.get("name", [""])[0]).name
+            off = int(q.get("offset", ["0"])[0] or 0)
+            f = STATE / name
+            if not name.endswith(".log") or not f.is_file():
+                return self.send(200, {"text": "", "offset": 0})
+            size = f.stat().st_size
+            if off > size:
+                off = 0
+            if size - off > 200_000:
+                off = size - 200_000
+            with f.open("rb") as fh:
+                fh.seek(off)
+                text = fh.read().decode("utf-8", "replace")
+            return self.send(200, {"text": text, "offset": size})
+        return self.send(404, {"error": "não encontrado"})
+
+    def do_POST(self):
+        if not self.authed():
+            return self.send(403, {"error": "token inválido"})
+        if urlparse(self.path).path != "/api/action":
+            return self.send(404, {"error": "não encontrado"})
+        try:
+            n = min(int(self.headers.get("Content-Length", "0")), 65536)
+            req = json.loads(self.rfile.read(n) or b"{}")
+            msg = act(str(req.get("game", "")), str(req.get("action", "")), req.get("args") or {})
+            self.send(200, {"ok": True, "message": msg})
+        except ApiError as e:
+            self.send(400, {"ok": False, "error": str(e)})
+        except Exception as e:  # noqa: BLE001 - shown to the user, not swallowed
+            self.send(500, {"ok": False, "error": f"Erro inesperado: {e}"})
+
+
+def main():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    url = f"http://127.0.0.1:{srv.server_address[1]}/#{TOKEN}"
+    print(f"LBP Hub aberto em {url}\nCtrl+C fecha a central (os jogos abertos continuam).", flush=True)
+    if "--no-open" not in sys.argv:
+        threading.Timer(0.3, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

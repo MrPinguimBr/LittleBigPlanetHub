@@ -1,0 +1,994 @@
+From 2102e5a83b5783befe921f87e5b2203b662f88f3 Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 02:04:22 +0000
+Subject: [PATCH 4/6] Linux: the settings menu (drawn over the game, FreeType
+ text), controls, save backups, trophies and the pause; no crash on quit
+
+---
+ CMakeLists.txt        |  12 ++
+ README.md             |   7 +-
+ src/port/community.c  |  13 ++
+ src/port/controls.c   |  31 ++++
+ src/port/frame_step.c |   6 +-
+ src/port/lbp_posix.h  |  76 ++++++++++
+ src/port/menu.c       | 321 ++++++++++++++++++++++++++++++++++++++++--
+ src/port/saves.c      |  97 ++++++++++---
+ src/port/trophies.c   |  18 ++-
+ tools/build-linux.sh  |   7 +-
+ 10 files changed, 553 insertions(+), 35 deletions(-)
+ create mode 100644 src/port/lbp_posix.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 19a8158..f1caf81 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -152,6 +152,18 @@ elseif(UNIX AND NOT APPLE)
+     # "ulimit -s": run.sh raises it to the 512 MB Windows and macOS give it.
+     find_package(Threads REQUIRED)
+     target_link_libraries(LittleBigRecomp PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
++    # The menu (src/port/menu.c): SDL's keyboard and window, text through
++    # FreeType with the faces fontconfig picks.
++    find_package(SDL2 REQUIRED)
++    find_package(PkgConfig REQUIRED)
++    pkg_check_modules(LBP_FONTS REQUIRED IMPORTED_TARGET freetype2 fontconfig)
++    target_link_libraries(LittleBigRecomp PRIVATE PkgConfig::LBP_FONTS)
++    if(TARGET SDL2::SDL2)
++        target_link_libraries(LittleBigRecomp PRIVATE SDL2::SDL2)
++    else()
++        target_include_directories(LittleBigRecomp PRIVATE ${SDL2_INCLUDE_DIRS})
++        target_link_libraries(LittleBigRecomp PRIVATE ${SDL2_LIBRARIES})
++    endif()
+ endif()
+ 
+ # Lifted code type-puns guest memory, relies on wrapping signed arithmetic and
+diff --git a/README.md b/README.md
+index b6395ef..3582705 100644
+--- a/README.md
++++ b/README.md
+@@ -109,7 +109,7 @@ prompt in this folder:
+ ## Building on Linux
+ 
+ Needs clang, CMake, Ninja, Python 3, the Vulkan headers, SDL2 and glslang
+-(Arch/CachyOS: `sudo pacman -S --needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang`),
++(Arch/CachyOS: `sudo pacman -S --needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang freetype2 fontconfig`),
+ and the PS3 firmware installed in RPCS3 (found in `~/.config/rpcs3` or the Flatpak's folder;
+ otherwise set `PS3_DEV_FLASH`).
+ 
+@@ -124,7 +124,10 @@ It renders with Vulkan in an SDL window (X11 or Wayland), with the game's own sh
+ pad and sound go through SDL2. The game has no Brazilian Portuguese, and closes itself when asked
+ for it: on a computer set to a language it doesn't have, the port asks for one it has
+ (Portugal's Portuguese for Brazil's, English otherwise). `PS3_LANG=en ./run.sh` picks one by hand.
+-The F1 menu, cheats, save backups, unlocks and community levels are Windows-only so far.
++The settings menu works as on Windows (F1 or Esc, or View + Menu on a controller): it is drawn over
++the game's own picture, since Wayland lets no window sit on another, with the desktop's fonts
++(FreeType and fontconfig). Cheats, the frame counter, trophy notes, save backups and pausing in the
++background work too. Community levels are Windows-only so far.
+ 
+ ## Building on macOS
+ 
+diff --git a/src/port/community.c b/src/port/community.c
+index 9f779c3..1ee79c5 100644
+--- a/src/port/community.c
++++ b/src/port/community.c
+@@ -486,4 +486,17 @@ void lbp_level_at_start(void)
+     fprintf(stderr, "[levels] %s: %d files, %s\n", root, n, s_playing[0] ? "in place of First Steps" : "not possible, the story instead");
+     free(names);
+ }
++#else
++/* Linux: no downloads yet (the Windows build fetches levels with WinHTTP), so
++ * the Levels page is empty and the story is what plays. */
++int  lbp_levels_count(void) { return 0; }
++const lbp_level* lbp_levels_at(int i) { (void)i; return 0; }
++void lbp_levels_search(const char* words) { (void)words; }
++void lbp_level_get(const lbp_level* lv) { (void)lv; }
++int  lbp_level_state(wchar_t* say, int n) { if (say && n > 0) say[0] = 0; return LBP_LV_IDLE; }
++int  lbp_level_is_ready(const lbp_level* lv) { (void)lv; return 0; }
++int  lbp_level_play(const lbp_level* lv) { (void)lv; return 0; }
++const wchar_t* lbp_level_playing(void) { return 0; }
++const char* lbp_level_last(void) { return ""; }
++void lbp_level_at_start(void) { }
+ #endif
+diff --git a/src/port/controls.c b/src/port/controls.c
+index 6014f24..c458fe1 100644
+--- a/src/port/controls.c
++++ b/src/port/controls.c
+@@ -4,8 +4,16 @@
+ #include <math.h>
+ #include <string.h>
+ 
++#if defined(_WIN32) || defined(__linux__)
+ #ifdef _WIN32
+ #include <windows.h>
++#else
++#include "lbp_posix.h"
++#include <SDL2/SDL.h>
++#endif
++
++/* what each controller held, as the runtime gave it, for the menu (menu.c) */
++ps3_host_pad g_lbp_pad[4];
+ 
+ enum { A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000, LB = 0x0100, RB = 0x0200,
+        LS = 0x0040, RS = 0x0080, MENU = 0x0010, VIEW = 0x0020,
+@@ -27,7 +35,29 @@ static const struct { unsigned short ps3; unsigned char key[2]; } k_button[] = {
+     { P_L3, { 'Z', 0 } }, { P_R3, { 'X', 0 } }, { P_START, { VK_RETURN, 0 } }, { P_SELECT, { VK_BACK, 0 } },
+ };
+ 
++#ifdef _WIN32
+ static int down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
++#else
++/* SDL's keyboard, kept current by the window's event pump */
++static int down(int key)
++{
++    const Uint8* k = SDL_GetKeyboardState(NULL);
++    if (!k) return 0;
++    if (key == VK_SHIFT) return k[SDL_SCANCODE_LSHIFT] || k[SDL_SCANCODE_RSHIFT];
++    SDL_Scancode s = SDL_SCANCODE_UNKNOWN;
++    if (key >= 'A' && key <= 'Z') s = (SDL_Scancode)(SDL_SCANCODE_A + (key - 'A'));
++    else if (key >= '1' && key <= '9') s = (SDL_Scancode)(SDL_SCANCODE_1 + (key - '1'));
++    else if (key == '0') s = SDL_SCANCODE_0;
++    else switch (key) {
++        case VK_SPACE: s = SDL_SCANCODE_SPACE; break;  case VK_RETURN: s = SDL_SCANCODE_RETURN; break;
++        case VK_BACK: s = SDL_SCANCODE_BACKSPACE; break;
++        case VK_LEFT: s = SDL_SCANCODE_LEFT; break;    case VK_RIGHT: s = SDL_SCANCODE_RIGHT; break;
++        case VK_UP: s = SDL_SCANCODE_UP; break;        case VK_DOWN: s = SDL_SCANCODE_DOWN; break;
++        default: return 0;
++    }
++    return k[s] != 0;
++}
++#endif
+ 
+ /* A stick as one direction and one length: the dead middle is round, and the
+  * rest of the way still reaches from nothing to full. */
+@@ -49,6 +79,7 @@ static void map_pad(int port, const ps3_host_pad* pad, ps3_pad_report* out)
+     static unsigned char held_back[4];   /* pressed in the menu: not the game's until let go */
+     const int focus = lbp_game_has_focus();
+     if (port < 0 || port > 3) return;
++    g_lbp_pad[port] = *pad;
+     if (lbp_menu_open()) { held_back[port] = 1; return; }
+     unsigned short b = 0;
+     unsigned char lt = 0, rt = 0;
+diff --git a/src/port/frame_step.c b/src/port/frame_step.c
+index ae50d0d..ea746d1 100644
+--- a/src/port/frame_step.c
++++ b/src/port/frame_step.c
+@@ -144,12 +144,16 @@ void lbp_frame_end(float unused)
+     }
+     /* a long stop isn't made up for */
+     /* "Pause in the background": the game waits here, the frame it was on stays up */
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+     /* ... and "Pause while this menu is open" (not during films: their sound runs on) */
+ #define LBP_HOLD() ((lbp_setting(LBP_PAUSE_UNFOCUSED) && lbp_game_in_background()) || \
+                     (lbp_setting(LBP_PAUSE_IN_MENU) && lbp_menu_open() && film <= 0.0f))
+     if (LBP_HOLD()) {
++#ifdef _WIN32
+         while (LBP_HOLD()) Sleep(15);
++#else
++        while (LBP_HOLD()) { struct timespec ts = { 0, 15000000 }; nanosleep(&ts, NULL); }
++#endif
+         now = now_ms();
+         beat = now;
+     }
+diff --git a/src/port/lbp_posix.h b/src/port/lbp_posix.h
+new file mode 100644
+index 0000000..8a19eac
+--- /dev/null
++++ b/src/port/lbp_posix.h
+@@ -0,0 +1,76 @@
++/* The few Windows names the port's menu, controls and saves use, on Linux:
++ * clocks, atomics, the virtual-key codes the window hands to key_down
++ * (rsx_vulkan_backend.c), and an Xbox pad's state as XInput describes it
++ * (cellPad.c fills the same for SDL controllers). Included on Linux only. */
++#ifndef LBP_POSIX_H
++#define LBP_POSIX_H
++#ifndef _WIN32
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++#include <wchar.h>
++
++typedef int32_t LONG;
++typedef uint32_t DWORD;
++typedef uint16_t WORD;
++typedef unsigned long long ULONGLONG;
++
++static inline ULONGLONG GetTickCount64(void)
++{
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (ULONGLONG)t.tv_sec * 1000ull + (ULONGLONG)t.tv_nsec / 1000000ull;
++}
++static inline DWORD GetTickCount(void) { return (DWORD)GetTickCount64(); }
++static inline void Sleep(DWORD ms) { usleep((useconds_t)ms * 1000u); }
++
++static inline LONG InterlockedOr(volatile LONG* p, LONG v) { return __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST); }
++static inline LONG InterlockedExchange(volatile LONG* p, LONG v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
++static inline LONG InterlockedIncrement(volatile LONG* p) { return __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST); }
++
++static inline int _putenv_s(const char* name, const char* value) { return setenv(name, value, 1); }
++
++/* UTF-32 (Linux's wchar_t) to UTF-8, the one conversion the menu makes */
++#define CP_UTF8 65001
++static inline int WideCharToMultiByte(unsigned cp, unsigned flags, const wchar_t* in, int n_in, char* out, int cap,
++                                      const char* dflt, int* used)
++{
++    (void)cp; (void)flags; (void)dflt; (void)used;
++    int o = 0;
++    for (int i = 0; n_in < 0 ? in[i] != 0 : i < n_in; i++) {
++        const uint32_t c = (uint32_t)in[i];
++        char b[4]; int k;
++        if (c < 0x80) { b[0] = (char)c; k = 1; }
++        else if (c < 0x800) { b[0] = (char)(0xC0 | c >> 6); b[1] = (char)(0x80 | (c & 63)); k = 2; }
++        else if (c < 0x10000) { b[0] = (char)(0xE0 | c >> 12); b[1] = (char)(0x80 | (c >> 6 & 63)); b[2] = (char)(0x80 | (c & 63)); k = 3; }
++        else { b[0] = (char)(0xF0 | c >> 18); b[1] = (char)(0x80 | (c >> 12 & 63)); b[2] = (char)(0x80 | (c >> 6 & 63)); b[3] = (char)(0x80 | (c & 63)); k = 4; }
++        if (o + k >= cap) break;
++        memcpy(out + o, b, (size_t)k); o += k;
++    }
++    if (cap > 0) out[o < cap ? o : cap - 1] = 0;
++    return o + 1;
++}
++
++/* virtual-key codes (what vk_sdl_to_vk hands over) */
++enum {
++    VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0D, VK_SHIFT = 0x10, VK_ESCAPE = 0x1B, VK_SPACE = 0x20,
++    VK_PRIOR = 0x21, VK_NEXT = 0x22, VK_END = 0x23, VK_HOME = 0x24, VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27,
++    VK_DOWN = 0x28, VK_INSERT = 0x2D, VK_DELETE = 0x2E, VK_F1 = 0x70, VK_F11 = 0x7A,
++};
++
++/* an Xbox pad, as XInput gives it */
++enum {
++    XINPUT_GAMEPAD_DPAD_UP = 0x0001, XINPUT_GAMEPAD_DPAD_DOWN = 0x0002, XINPUT_GAMEPAD_DPAD_LEFT = 0x0004,
++    XINPUT_GAMEPAD_DPAD_RIGHT = 0x0008, XINPUT_GAMEPAD_START = 0x0010, XINPUT_GAMEPAD_BACK = 0x0020,
++    XINPUT_GAMEPAD_LEFT_THUMB = 0x0040, XINPUT_GAMEPAD_RIGHT_THUMB = 0x0080, XINPUT_GAMEPAD_LEFT_SHOULDER = 0x0100,
++    XINPUT_GAMEPAD_RIGHT_SHOULDER = 0x0200, XINPUT_GAMEPAD_A = 0x1000, XINPUT_GAMEPAD_B = 0x2000,
++    XINPUT_GAMEPAD_X = 0x4000, XINPUT_GAMEPAD_Y = 0x8000,
++};
++typedef struct { WORD wButtons; uint8_t bLeftTrigger, bRightTrigger; int16_t sThumbLX, sThumbLY, sThumbRX, sThumbRY; } XINPUT_GAMEPAD;
++typedef struct { DWORD dwPacketNumber; XINPUT_GAMEPAD Gamepad; } XINPUT_STATE;
++#define ERROR_SUCCESS 0
++
++#endif
++#endif
+diff --git a/src/port/menu.c b/src/port/menu.c
+index 57ec9f3..6006cd1 100644
+--- a/src/port/menu.c
++++ b/src/port/menu.c
+@@ -1,19 +1,30 @@
+-/* The port's menu and frame counter: a see-through window of their own over the
+- * game's, so they need nothing from the renderer.
++/* The port's menu and frame counter. On Windows a see-through window of their
++ * own over the game's, so they need nothing from the renderer; on Linux (where
++ * Wayland lets no window sit on another) a picture the Vulkan backend copies
++ * over each frame (rsx_vulkan_overlay_set).
+  *
+  * View + Menu on a controller, F1 or Esc on a keyboard. Every change takes
+  * effect at once and is kept (settings.c). */
+ #include "settings.h"
+ #include "trophies.h"
+ #include "ps3emu/host_options.h"
++#if defined(_WIN32) || defined(__linux__)
+ #ifdef _WIN32
+ #include <windows.h>
++#include <xinput.h>
++#else
++#include "lbp_posix.h"
++#include <pthread.h>
++#include <SDL2/SDL.h>
++#include <ft2build.h>
++#include FT_FREETYPE_H
++#include <fontconfig/fontconfig.h>
++#endif
+ #include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <wchar.h>
+-#include <xinput.h>
+ #include "saves.h"
+ #include "community.h"
+ #include "unlock.h"
+@@ -60,6 +71,19 @@ static void act_defaults(void)
+     wcscpy(s_note, L"Every setting is back to how it started.");
+ }
+ static void act_story(void);
++/* the window's close button, from this thread: the game is asked to quit */
++static void close_game(void)
++{
++#ifdef _WIN32
++    PostMessageA((HWND)rsx_vulkan_window_handle(), WM_CLOSE, 0, 0);
++#else
++    SDL_Event q;
++    memset(&q, 0, sizeof q);
++    q.type = SDL_QUIT;
++    SDL_PushEvent(&q);
++#endif
++}
++#ifdef _WIN32
+ /* "Play LittleBigPlanet.exe" reads ..\version.txt at the next start */
+ static void act_version(void)
+ {
+@@ -73,6 +97,7 @@ static void act_version(void)
+     swprintf(s_note, 160, f ? L"Version %hs starts the next time you open the game. Each keeps its own save."
+                             : L"Couldn't write version.txt next to the game.", other);
+ }
++#endif
+ static void act_quit(void)
+ {
+     if (!s_quit_asked) {
+@@ -80,7 +105,7 @@ static void act_quit(void)
+         wcscpy(s_note, L"Anything since the last save is lost. Press again to quit.");
+         return;
+     }
+-    PostMessageA((HWND)rsx_vulkan_window_handle(), WM_CLOSE, 0, 0);
++    close_game();
+ }
+ 
+ #define TOGGLE(n, id, h)        { ROW_TOGGLE, n, id, 0, NULL, NULL, 0, NULL, h }
+@@ -149,16 +174,20 @@ static const row k_game[] = {
+     TOGGLE(L"Pause while this menu is open", LBP_PAUSE_IN_MENU, L"The game waits until you close the menu, so nothing happens to you meanwhile."),
+     TOGGLE(L"Pause in the background", LBP_PAUSE_UNFOCUSED, L"The game waits while another window is in front."),
+     TOGGLE(L"Mute in the background", LBP_MUTE_UNFOCUSED, L"No sound while another window is in front."),
++#ifdef _WIN32   /* the launcher that switches is Windows' */
+     ACTION(L"Switch game version", act_version,
+ #ifdef LBP_V130
+            L"Playing 1.30 (the last update). Choose this for the original 1.01 next time."),
+ #else
+            L"Playing 1.01 (as on the disc). Choose this for the 1.30 update next time: newer community levels."),
++#endif
+ #endif
+     ACTION(L"Back up the save now", act_backup, L"Keeps a copy of your progress on this PC."),
+     ACTION(L"Bring back the newest backup", act_restore, L"Happens at the next start. The save it replaces is kept too."),
+     ACTION(L"Reset every setting", act_defaults, L"Your save isn't touched."),
++#ifdef _WIN32   /* community levels: Windows only so far */
+     ACTION(L"Back to the story", act_story, L"After a community level. The game restarts with your own save."),
++#endif
+     ACTION(L"Quit the game", act_quit, L"Save from the Pod first."),
+ };
+ 
+@@ -168,7 +197,9 @@ static const struct { const wchar_t* name; const row* rows; int count; } k_tabs[
+     { L"Sound", k_sound, (int)(sizeof k_sound / sizeof *k_sound) },
+     { L"Controls", k_controls, (int)(sizeof k_controls / sizeof *k_controls) },
+     { L"Cheats", k_cheats, (int)(sizeof k_cheats / sizeof *k_cheats) },
++#ifdef _WIN32
+     { L"Levels", NULL, 0 },
++#endif
+     { L"Trophies", NULL, -1 },
+     { L"Game", k_game, (int)(sizeof k_game / sizeof *k_game) },
+ };
+@@ -184,9 +215,9 @@ static volatile LONG s_redraw;   /* a click changed something */
+ static int s_tab, s_at[8], s_top[8];
+ static char s_search[40];
+ static int rows_here(void);
+-static HWND s_hwnd;
+-
+ int lbp_menu_open(void) { return s_open != 0; }
++#ifdef _WIN32
++static HWND s_hwnd;
+ /* the window is there and something else is in front of it */
+ int lbp_game_in_background(void)
+ {
+@@ -199,6 +230,10 @@ int lbp_game_has_focus(void)
+     HWND game = (HWND)rsx_vulkan_window_handle();
+     return game && GetForegroundWindow() == game;
+ }
++#else
++int lbp_game_in_background(void) { return rsx_vulkan_window_handle() && !rsx_vulkan_window_focused(); }
++int lbp_game_has_focus(void) { return rsx_vulkan_window_handle() && rsx_vulkan_window_focused(); }
++#endif
+ 
+ static int choice_index(const row* r)
+ {
+@@ -254,12 +289,12 @@ static void press_level(void)
+     s_note[0] = 0;
+     if (!lv) return;
+     if (!lbp_level_is_ready(lv)) { lbp_level_get(lv); return; }
+-    if (lbp_level_play(lv)) PostMessageA((HWND)rsx_vulkan_window_handle(), WM_CLOSE, 0, 0);
++    if (lbp_level_play(lv)) close_game();
+ }
+ static void act_story(void)
+ {
+     if (!lbp_level_playing()) { wcscpy(s_note, L"You are in the story already."); return; }
+-    if (lbp_level_play(NULL)) PostMessageA((HWND)rsx_vulkan_window_handle(), WM_CLOSE, 0, 0);
++    if (lbp_level_play(NULL)) close_game();
+ }
+ /* Y: the search spelled with the stick, for when there is no keyboard */
+ static int s_spell;
+@@ -320,10 +355,19 @@ static const ink PAPER = { 0.105f, 0.090f, 0.082f, 0.94f }, CARD = { 0.190f, 0.1
+                  ACCENT = { 0.965f, 0.545f, 0.150f, 1.0f }, DARK = { 0.105f, 0.090f, 0.082f, 1.0f },
+                  TRACK = { 0.330f, 0.285f, 0.250f, 1.0f }, FAINT = { 0.105f, 0.090f, 0.082f, 0.35f };
+ 
++#ifdef _WIN32
+ typedef struct { HDC dc; HBITMAP bmp; uint32_t* px; int w, h; } surface;
++#else
++typedef struct { uint32_t* px; int w, h; } surface;
++#endif
++#ifdef _WIN32
+ static surface s_canvas, s_glyphs;
++#else
++static surface s_canvas;
++#endif
+ static float s_scale;
+ 
++#ifdef _WIN32
+ static int resize(surface* c, int w, int h)
+ {
+     if (c->px && c->w == w && c->h == h) return 1;
+@@ -338,6 +382,16 @@ static int resize(surface* c, int w, int h)
+     SelectObject(c->dc, c->bmp);
+     return 1;
+ }
++#else
++static int resize(surface* c, int w, int h)
++{
++    if (c->px && c->w == w && c->h == h) return 1;
++    uint32_t* p = (uint32_t*)realloc(c->px, (size_t)(w > 0 ? w : 1) * (size_t)(h > 0 ? h : 1) * 4);
++    if (!p) return 0;
++    c->px = p; c->w = w; c->h = h;
++    return 1;
++}
++#endif
+ 
+ static void blend(int x, int y, ink c, float cover)
+ {
+@@ -366,6 +420,7 @@ static void box(float x, float y, float w, float h, float round, ink c)
+         }
+ }
+ 
++#ifdef _WIN32
+ static HFONT font(float size, int bold)
+ {
+     static struct { int px, bold; HFONT f; } cache[16];
+@@ -410,6 +465,95 @@ static float text(float x, float y, float size, int bold, int align, ink c, cons
+     SelectObject(s_glyphs.dc, was);
+     return (float)e.cx / s_scale;
+ }
++#else
++/* FreeType, with the faces fontconfig picks: the desktop's sans-serif in two
++ * weights, and DejaVu Sans for the marks it lacks (triangles, hearts, stars) */
++static FT_Library s_ft;
++static FT_Face s_face[2], s_symbols;
++static int s_ft_tried;
++
++static FT_Face open_face(const char* pattern)
++{
++    FcPattern* p = FcNameParse((const FcChar8*)pattern);
++    if (!p) return NULL;
++    FcConfigSubstitute(NULL, p, FcMatchPattern);
++    FcDefaultSubstitute(p);
++    FcResult r;
++    FcPattern* m = FcFontMatch(NULL, p, &r);
++    FcPatternDestroy(p);
++    FT_Face f = NULL;
++    FcChar8* file = NULL;
++    int index = 0;
++    if (m && FcPatternGetString(m, FC_FILE, 0, &file) == FcResultMatch) {
++        FcPatternGetInteger(m, FC_INDEX, 0, &index);
++        if (FT_New_Face(s_ft, (const char*)file, index, &f)) f = NULL;
++    }
++    if (m) FcPatternDestroy(m);
++    return f;
++}
++
++static int fonts_ready(void)
++{
++    if (!s_ft_tried) {
++        s_ft_tried = 1;
++        if (!FcInit() || FT_Init_FreeType(&s_ft)) return 0;
++        s_face[0] = open_face("sans-serif:weight=medium");
++        s_face[1] = open_face("sans-serif:bold");
++        s_symbols = open_face("DejaVu Sans:bold");
++        if (!s_face[0]) s_face[0] = s_face[1];
++        if (!s_face[1]) s_face[1] = s_face[0];
++        fprintf(stderr, "[menu] fonts: %s / %s\n", s_face[0] ? s_face[0]->family_name : "none",
++                s_face[1] ? s_face[1]->family_name : "none");
++    }
++    return s_face[0] != NULL;
++}
++
++/* the face that has c, sized */
++static FT_Face face_for(int bold, int px, wchar_t c)
++{
++    FT_Face f = s_face[bold ? 1 : 0];
++    if (!FT_Get_Char_Index(f, (FT_ULong)c) && s_symbols && FT_Get_Char_Index(s_symbols, (FT_ULong)c)) f = s_symbols;
++    FT_Set_Pixel_Sizes(f, 0, (FT_UInt)px);
++    return f;
++}
++
++static int text_px(float size) { return (int)(size * s_scale + 0.5f); }
++
++/* the width of the first n characters, in pixels */
++static int measure(const wchar_t* s, int n, int px, int bold)
++{
++    int w = 0;
++    for (int i = 0; i < n; i++) {
++        FT_Face f = face_for(bold, px, s[i]);
++        if (!FT_Load_Char(f, (FT_ULong)s[i], FT_LOAD_DEFAULT)) w += (int)(f->glyph->advance.x >> 6);
++    }
++    return w;
++}
++
++/* align: 0 left of x, 1 centred on it, 2 ending there; y is the middle. Returns the width. */
++static float text(float x, float y, float size, int bold, int align, ink c, const wchar_t* s)
++{
++    if (!fonts_ready()) return 0;
++    const int px = text_px(size), len = (int)wcslen(s), w = measure(s, len, px, bold);
++    FT_Face base = face_for(bold, px, L'A');
++    const int asc = (int)(base->size->metrics.ascender >> 6), desc = (int)(-base->size->metrics.descender >> 6);
++    int pen = (int)(x * s_scale) - (align == 1 ? w / 2 : align == 2 ? w : 0);
++    const int baseline = (int)(y * s_scale) - (asc + desc) / 2 + asc;
++    for (int i = 0; i < len; i++) {
++        FT_Face f = face_for(bold, px, s[i]);
++        if (FT_Load_Char(f, (FT_ULong)s[i], FT_LOAD_RENDER)) continue;
++        const FT_GlyphSlot g = f->glyph;
++        const FT_Bitmap* b = &g->bitmap;
++        for (unsigned r = 0; r < b->rows; r++)
++            for (unsigned q = 0; q < b->width; q++) {
++                const unsigned char v = b->buffer[r * (unsigned)b->pitch + q];
++                if (v) blend(pen + g->bitmap_left + (int)q, baseline - g->bitmap_top + (int)r, c, (float)v / 255.0f);
++            }
++        pen += (int)(g->advance.x >> 6);
++    }
++    return (float)w / s_scale;
++}
++#endif
+ 
+ /* with a DualShock 4 or DualSense plugged in (cellPad reads them as Xbox pads), an Xbox button's
+  * PlayStation name; any other name stays */
+@@ -511,6 +655,7 @@ static void draw_row(const row* r, float x, float y, float w, int on)
+ }
+ 
+ /* as much of s as fits */
++#ifdef _WIN32
+ static void fit(float x, float y, float size, int bold, int align, ink c, const char* utf8, float wide)
+ {
+     wchar_t s[200];
+@@ -525,6 +670,27 @@ static void fit(float x, float y, float size, int bold, int align, ink c, const
+     if (cut < len) { if (cut > 1) cut--; s[cut] = L'\x2026'; s[cut + 1] = 0; }
+     text(x, y, size, bold, align, c, s);
+ }
++#else
++static void fit(float x, float y, float size, int bold, int align, ink c, const char* utf8, float wide)
++{
++    wchar_t s[200];
++    int k = 0;   /* UTF-8 to UTF-32 by hand: the game's process has no locale set */
++    for (int i = 0; utf8[i] && k < 198; ) {
++        const unsigned char c0 = (unsigned char)utf8[i++];
++        unsigned v = c0; int more = c0 >= 0xF0 ? 3 : c0 >= 0xE0 ? 2 : c0 >= 0xC0 ? 1 : 0;
++        if (more) v = c0 & (0x3F >> more);
++        while (more-- > 0 && ((unsigned char)utf8[i] & 0xC0) == 0x80) v = v << 6 | ((unsigned char)utf8[i++] & 0x3F);
++        s[k++] = (wchar_t)v;
++    }
++    s[k] = 0;
++    if (!fonts_ready()) return;
++    const int px = text_px(size);
++    int len = (int)wcslen(s), cut = len;
++    while (cut > 0 && (float)measure(s, cut, px, bold) > wide * s_scale) cut -= cut > 40 ? 4 : 1;
++    if (cut < len) { if (cut > 1) cut--; s[cut] = L'\x2026'; s[cut + 1] = 0; }
++    text(x, y, size, bold, align, c, s);
++}
++#endif
+ 
+ static void draw_levels(float px, float py)
+ {
+@@ -674,6 +840,7 @@ static void dump_canvas(void)
+     fclose(f);
+ }
+ 
++#ifdef _WIN32
+ static void put(int x, int y)
+ {
+     POINT at = { x, y }, from = { 0, 0 };
+@@ -681,6 +848,30 @@ static void put(int x, int y)
+     BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+     UpdateLayeredWindow(s_hwnd, NULL, &at, &size, s_canvas.dc, &from, 0, &bf, ULW_ALPHA);
+ }
++#else
++/* The part of the canvas at cx, cy (cw x ch) over the frame at x, y. The copy
++ * can't let the game show through, so what is drawn is laid over black: the
++ * canvas holds premultiplied colours, which is exactly that. */
++static void put_part(int x, int y, int cx, int cy, int cw, int ch)
++{
++    static uint32_t* part;
++    static int cap;
++    if (cx < 0) { cw += cx; x -= cx; cx = 0; }
++    if (cy < 0) { ch += cy; y -= cy; cy = 0; }
++    if (cx + cw > s_canvas.w) cw = s_canvas.w - cx;
++    if (cy + ch > s_canvas.h) ch = s_canvas.h - cy;
++    if (cw <= 0 || ch <= 0) { rsx_vulkan_overlay_set(NULL, 0, 0, 0, 0); return; }
++    if (cw * ch > cap) {
++        uint32_t* p = (uint32_t*)realloc(part, (size_t)cw * (size_t)ch * 4);
++        if (!p) return;
++        part = p; cap = cw * ch;
++    }
++    for (int r = 0; r < ch; r++)
++        memcpy(part + (size_t)r * (size_t)cw, s_canvas.px + (size_t)(cy + r) * (size_t)s_canvas.w + (size_t)cx, (size_t)cw * 4);
++    rsx_vulkan_overlay_set(part, cw, ch, x, y);
++}
++static void put(int x, int y) { put_part(x, y, 0, 0, s_canvas.w, s_canvas.h); }
++#endif
+ 
+ /* ---- input -------------------------------------------------------------- */
+ 
+@@ -705,6 +896,7 @@ static void click(int mx, int my)
+     } else press(r);
+ }
+ 
++#ifdef _WIN32
+ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
+ {
+     if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;   /* the game keeps the keyboard */
+@@ -722,6 +914,25 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
+     }
+     return DefWindowProcW(h, m, w, l);
+ }
++#else
++/* the game window's mouse (its event thread), for the menu's thread */
++static volatile LONG s_click, s_click_x, s_click_y, s_wheel;
++static int on_mouse(int what, int x, int y)
++{
++    if (!s_open) return 0;
++    if (what == 1) { s_click_x = x; s_click_y = y; InterlockedExchange(&s_click, 1); }
++    else if (what == 2) InterlockedExchange(&s_wheel, y);
++    return 1;
++}
++static int take_mouse(void)
++{
++    int changed = 0;
++    if (InterlockedExchange(&s_click, 0)) { if (!s_kb) s_kb = 1; click((int)s_click_x, (int)s_click_y); changed = 1; }
++    const LONG w = InterlockedExchange(&s_wheel, 0);
++    if (w) { if (!s_kb) s_kb = 1; move_to(s_at[s_tab] + (w > 0 ? -1 : 1)); changed = 1; }
++    return changed;
++}
++#endif
+ 
+ static volatile LONG s_keys;   /* pressed in the game's window since the last look */
+ enum { K_UP = 1, K_DOWN = 2, K_LEFT = 4, K_RIGHT = 8, K_OK = 16, K_BACK = 32, K_PREV = 64, K_NEXT = 128,
+@@ -746,9 +957,29 @@ static int key_down(unsigned k)
+     return bit != 0;
+ }
+ 
+-typedef DWORD (WINAPI *get_state)(DWORD, XINPUT_STATE*);
+ unsigned ps3_test_xbuttons(void);   /* cellPad.c: XPAD_FILE test presses */
++#ifdef _WIN32
++typedef DWORD (WINAPI *get_state)(DWORD, XINPUT_STATE*);
+ int ps3_pad_sony_state(int n, XINPUT_STATE* out);   /* cellPad.c: a DualShock 4 / DualSense read from HID */
++#else
++/* Linux: what each controller held as the runtime last read it (controls.c), in
++ * XInput's terms like the rest of this file. The runtime reads the pads often
++ * while the game runs; with the game paused for the menu it may not, so the
++ * menu asks for a fresh read through the game's own pad library. */
++typedef int (*get_state)(DWORD, XINPUT_STATE*);
++extern ps3_host_pad g_lbp_pad[4];
++static int linux_pad(DWORD i, XINPUT_STATE* s)
++{
++    if (i >= 4 || !g_lbp_pad[i].connected) return 1;
++    memset(s, 0, sizeof *s);
++    s->Gamepad.wButtons = g_lbp_pad[i].buttons;
++    s->Gamepad.bLeftTrigger = g_lbp_pad[i].lt; s->Gamepad.bRightTrigger = g_lbp_pad[i].rt;
++    s->Gamepad.sThumbLX = g_lbp_pad[i].lx; s->Gamepad.sThumbLY = g_lbp_pad[i].ly;
++    s->Gamepad.sThumbRX = g_lbp_pad[i].rx; s->Gamepad.sThumbRY = g_lbp_pad[i].ry;
++    return ERROR_SUCCESS;
++}
++static int ps3_pad_sony_state(int n, XINPUT_STATE* out) { (void)n; (void)out; return 0; }
++#endif
+ static int pad_keys(get_state get)
+ {
+     static DWORD next_look[4];
+@@ -884,6 +1115,7 @@ static void apply(void)
+     }
+ }
+ 
++#ifdef _WIN32
+ static DWORD WINAPI menu_thread(LPVOID unused)
+ {
+     (void)unused;
+@@ -963,6 +1195,72 @@ static DWORD WINAPI menu_thread(LPVOID unused)
+         MsgWaitForMultipleObjects(0, NULL, FALSE, open ? 12 : 40, QS_ALLINPUT);
+     }
+ }
++#else
++extern void ps3_pad_poll_host(void);   /* cellPad.c: a fresh read of the controllers */
++/* The same loop as Windows', with the picture handed to the Vulkan backend in
++ * place of a window of its own. */
++static void* menu_thread(void* unused)
++{
++    (void)unused;
++    const ULONGLONG start = GetTickCount64();
++    srand((unsigned)start);
++    while (!rsx_vulkan_window_handle()) Sleep(100);
++    g_ps3_host_options.mouse = on_mouse;
++    int shown = 0, was_open = -1, was_w = 0, was_h = 0, was_how = -1;
++    ULONGLONG counted = 0;
++    const ULONGLONG settled = GetTickCount64() + 1000;
++    for (;;) {
++        if (!rsx_vulkan_window_handle()) return NULL;
++        if (GetTickCount64() > settled) apply();
++        ps3_pad_poll_host();
++        int redraw = act_on(pad_keys(linux_pad) | (int)InterlockedExchange(&s_keys, 0) | script_keys(start));
++        if (take_mouse()) redraw = 1;
++        if (InterlockedExchange(&s_redraw, 0)) redraw = 1;
++        int cw = 0, chh = 0;
++        rsx_vulkan_window_size(&cw, &chh);
++        static ULONGLONG polled;
++        if (GetTickCount64() - polled > 1000) { polled = GetTickCount64(); lbp_trophies_poll(); }
++        const wchar_t* toast = lbp_trophy_toast();
++        static int had_toast;
++        if (!!toast != had_toast) { had_toast = !!toast; redraw = 1; }
++        const int how = toast ? 3 : lbp_setting(LBP_SHOW_FPS), open = (int)s_open;
++        const int visible = (open || how) && chh > 100;
++        if (!visible) {
++            if (shown) { rsx_vulkan_overlay_set(NULL, 0, 0, 0, 0); shown = 0; }
++            Sleep(open ? 15 : 40);
++            continue;
++        }
++        if (open != was_open || cw != was_w || chh != was_h || how != was_how || !shown) redraw = 1;
++        if (!open && GetTickCount64() - counted >= 500) redraw = 1;
++        if (redraw) {
++            s_scale = (float)chh / 720.0f;
++            if (s_scale * (PANEL_W + 40) > (float)cw) s_scale = (float)cw / (PANEL_W + 40);
++            if (open) {
++                if (resize(&s_canvas, cw, chh)) {
++                    draw_menu();
++                    dump_canvas();
++                    /* the panel only: what's around it would cover the game in black */
++                    const int x = (int)(panel_x() * s_scale), y = (int)(panel_y() * s_scale);
++                    put_part(x, y, x, y, (int)(PANEL_W * s_scale) + 1, (int)(PANEL_H * s_scale) + 1);
++                }
++            } else {
++                const int m = (int)(12 * s_scale);
++                counted = GetTickCount64();
++                if (how == 3 && resize(&s_canvas, (int)(460 * s_scale), (int)(44 * s_scale))) {
++                    draw_toast(toast);
++                    put(m, m);
++                } else if (how != 3 && resize(&s_canvas, (int)((how == 2 ? 430 : 96) * s_scale), (int)(32 * s_scale))) {
++                    draw_counter(how);
++                    put(m, m);
++                }
++            }
++            was_open = open; was_how = how; was_w = cw; was_h = chh;
++            shown = 1;
++        }
++        Sleep(open ? 12 : 40);
++    }
++}
++#endif
+ 
+ #ifdef LBP_V130
+ /* "Skip the opening films" in 1.30, whose makers' switch for it is gone */
+@@ -985,7 +1283,12 @@ __attribute__((constructor)) static void lbp_menu_start(void)
+ #endif
+     lbp_level_at_start();       /* before the game, or the line below, opens anything */
+     if (!lbp_level_playing()) lbp_save_at_start();
++#ifdef _WIN32
+     CreateThread(NULL, 0, menu_thread, NULL, 0, NULL);
++#else
++    pthread_t t;
++    if (pthread_create(&t, NULL, menu_thread, NULL) == 0) pthread_detach(t);
++#endif
+ }
+ #else
+ int lbp_menu_open(void) { return 0; }
+diff --git a/src/port/saves.c b/src/port/saves.c
+index 4253b58..eacefa5 100644
+--- a/src/port/saves.c
++++ b/src/port/saves.c
+@@ -4,16 +4,22 @@
+  * backs up what it replaces, and only happens before the game opens anything. */
+ #include "saves.h"
+ #include "title.h"
+-#ifdef _WIN32
+-#include <windows.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#ifdef _WIN32
++#include <windows.h>
++#define S "\\"
++#else
++#include <dirent.h>
++#include <sys/stat.h>
++#define S "/"
++#endif
+ 
+-static const char* const k_marker = "backups\\restore-at-start";
++static const char* const k_marker = "backups" S "restore-at-start";
+ 
+ static const struct { const char* name; const char* place; } k_parts[] = {
+-    { "save",  "home\\00000001\\savedata\\%s" },   /* %s: the disc's title id */
+-    { "quick", "game\\%s\\USRDIR\\output\\quick" },
++    { "save",  "home" S "00000001" S "savedata" S "%s" },   /* %s: the disc's title id */
++    { "quick", "game" S "%s" S "USRDIR" S "output" S "quick" },
+ };
+ 
+ static void part_dir(char* out, size_t n, int part)
+@@ -21,9 +27,12 @@ static void part_dir(char* out, size_t n, int part)
+     const char* root = getenv("PS3_VFS_ROOT");
+     char place[256];
+     snprintf(place, sizeof place, k_parts[part].place, lbp_title_id());
+-    snprintf(out, n, "%s\\%s", root && *root ? root : "hdd", place);
++    snprintf(out, n, "%s" S "%s", root && *root ? root : "hdd", place);
+ }
++
++#ifdef _WIN32
+ static int there(const char* path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
++static void make_dir(const char* path) { CreateDirectoryA(path, NULL); }
+ 
+ /* every file, or 0 with `to` as far as it got */
+ static int copy_files(const char* from, const char* to)
+@@ -59,6 +68,63 @@ static int newest(void)
+     FindClose(h);
+     return best;
+ }
++#else
++static int there(const char* path) { struct stat st; return stat(path, &st) == 0; }
++static void make_dir(const char* path) { mkdir(path, 0755); }
++
++static int copy_file(const char* from, const char* to)
++{
++    FILE* in = fopen(from, "rb");
++    if (!in) return 0;
++    FILE* out = fopen(to, "wb");
++    if (!out) { fclose(in); return 0; }
++    char buf[65536];
++    size_t got;
++    int ok = 1;
++    while ((got = fread(buf, 1, sizeof buf, in)) > 0)
++        if (fwrite(buf, 1, got, out) != got) { ok = 0; break; }
++    if (ferror(in)) ok = 0;
++    fclose(in);
++    if (fclose(out)) ok = 0;
++    return ok;
++}
++
++/* every file, or 0 with `to` as far as it got */
++static int copy_files(const char* from, const char* to)
++{
++    DIR* d = opendir(from);
++    if (!d) return 0;
++    mkdir(to, 0755);
++    char path[1024], dest[1024];
++    int n = 0;
++    for (struct dirent* e; (e = readdir(d)); ) {
++        snprintf(path, sizeof path, "%s/%s", from, e->d_name);
++        struct stat st;
++        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
++        snprintf(dest, sizeof dest, "%s/%s", to, e->d_name);
++        if (!copy_file(path, dest)) { closedir(d); return 0; }
++        n++;
++    }
++    closedir(d);
++    return n;
++}
++
++static int newest(void)
++{
++    DIR* d = opendir("backups");
++    if (!d) return 0;
++    int best = 0;
++    for (struct dirent* e; (e = readdir(d)); ) {
++        char path[512];
++        struct stat st;
++        snprintf(path, sizeof path, "backups/%s", e->d_name);
++        const int n = atoi(e->d_name);
++        if (n > best && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) best = n;
++    }
++    closedir(d);
++    return best;
++}
++#endif
+ 
+ int lbp_save_backup(void)
+ {
+@@ -67,13 +133,13 @@ int lbp_save_backup(void)
+     int files = 0;
+     part_dir(from, sizeof from, 0);
+     if (!there(from)) return 0;
+-    CreateDirectoryA("backups", NULL);
+-    snprintf(to, sizeof to, "backups\\%d", n);
+-    CreateDirectoryA(to, NULL);
++    make_dir("backups");
++    snprintf(to, sizeof to, "backups" S "%d", n);
++    make_dir(to);
+     for (int i = 0; i < 2; i++) {
+         part_dir(from, sizeof from, i);
+         if (!there(from)) continue;
+-        snprintf(to, sizeof to, "backups\\%d\\%s", n, k_parts[i].name);
++        snprintf(to, sizeof to, "backups" S "%d" S "%s", n, k_parts[i].name);
+         const int c = copy_files(from, to);
+         if (!c) return 0;
+         files += c;
+@@ -97,21 +163,16 @@ void lbp_save_at_start(void)
+     int n = 0;
+     if (fscanf(f, "%d", &n) != 1) n = 0;
+     fclose(f);
+-    DeleteFileA(k_marker);
++    remove(k_marker);
+     char to[1024], from[64];
+-    snprintf(from, sizeof from, "backups\\%d\\save", n);
++    snprintf(from, sizeof from, "backups" S "%d" S "save", n);
+     if (n < 1 || !there(from)) return;
+     if (!lbp_save_backup()) { fprintf(stderr, "[port] the save couldn't be backed up, so it stays\n"); return; }
+     int ok = 1;
+     for (int i = 0; i < 2; i++) {
+-        snprintf(from, sizeof from, "backups\\%d\\%s", n, k_parts[i].name);
++        snprintf(from, sizeof from, "backups" S "%d" S "%s", n, k_parts[i].name);
+         part_dir(to, sizeof to, i);
+         if (there(from) && !copy_files(from, to)) ok = 0;
+     }
+     fprintf(stderr, "[port] backup %d of the save %s\n", n, ok ? "brought back" : "could NOT be brought back");
+ }
+-#else
+-int  lbp_save_backup(void) { return 0; }
+-int  lbp_save_restore_next_start(void) { return 0; }
+-void lbp_save_at_start(void) { }
+-#endif
+diff --git a/src/port/trophies.c b/src/port/trophies.c
+index bfa8093..9c6446e 100644
+--- a/src/port/trophies.c
++++ b/src/port/trophies.c
+@@ -6,6 +6,7 @@
+ #include "title.h"
+ #include "settings.h"
+ #include <stdio.h>
++#include <time.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <stdint.h>
+@@ -26,7 +27,9 @@ static unsigned long long ms_now(void)
+ #ifdef _WIN32
+     return GetTickCount64();
+ #else
+-    return 0;
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (unsigned long long)t.tv_sec * 1000ull + (unsigned long long)t.tv_nsec / 1000000ull;
+ #endif
+ }
+ 
+@@ -36,8 +39,19 @@ static void utf8_to_wide(const char* s, int n, wchar_t* out, int cap)
+     int k = MultiByteToWideChar(CP_UTF8, 0, s, n, out, cap - 1);
+     out[k > 0 ? k : 0] = 0;
+ #else
++    /* UTF-8 to UTF-32 (Linux's wchar_t): trophy names have accents */
+     int k = 0;
+-    for (; k < n && k < cap - 1; k++) out[k] = (unsigned char)s[k];
++    for (int i = 0; i < n && s[i] && k < cap - 1; ) {
++        const unsigned char c = (unsigned char)s[i];
++        unsigned v; int more;
++        if (c < 0x80) { v = c; more = 0; }
++        else if ((c & 0xE0) == 0xC0) { v = c & 0x1F; more = 1; }
++        else if ((c & 0xF0) == 0xE0) { v = c & 0x0F; more = 2; }
++        else { v = c & 0x07; more = 3; }
++        i++;
++        while (more-- > 0 && i < n && ((unsigned char)s[i] & 0xC0) == 0x80) v = v << 6 | ((unsigned char)s[i++] & 0x3F);
++        out[k++] = (wchar_t)v;
++    }
+     out[k] = 0;
+ #endif
+ }
+diff --git a/tools/build-linux.sh b/tools/build-linux.sh
+index 266aaef..c9e5011 100755
+--- a/tools/build-linux.sh
++++ b/tools/build-linux.sh
+@@ -19,13 +19,14 @@ missing=()
+ for c in clang clang++ cmake ninja python3 pkg-config; do command -v "$c" >/dev/null || missing+=("$c"); done
+ [ -f /usr/include/vulkan/vulkan.h ] || [ -n "${VULKAN_SDK:-}" ] || missing+=("vulkan headers")
+ pkg-config --exists sdl2 2>/dev/null || missing+=("SDL2")
++pkg-config --exists freetype2 fontconfig 2>/dev/null || missing+=("freetype/fontconfig")
+ [ -d /usr/lib/cmake/glslang ] || [ -d /usr/lib64/cmake/glslang ] || [ -d /usr/lib/x86_64-linux-gnu/cmake/glslang ] \
+     || missing+=("glslang")
+ if [ ${#missing[@]} -gt 0 ]; then
+     echo "Missing: ${missing[*]}" >&2
+-    echo "  Arch/CachyOS: sudo pacman -S --needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang" >&2
+-    echo "  Debian/Ubuntu: sudo apt install clang cmake ninja-build python3-venv pkg-config libvulkan-dev libsdl2-dev glslang-dev glslang-tools spirv-tools" >&2
+-    echo "  Fedora: sudo dnf install clang cmake ninja-build python3 pkgconf vulkan-headers vulkan-loader SDL2-devel glslang-devel" >&2
++    echo "  Arch/CachyOS: sudo pacman -S --needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang freetype2 fontconfig" >&2
++    echo "  Debian/Ubuntu: sudo apt install clang cmake ninja-build python3-venv pkg-config libvulkan-dev libsdl2-dev glslang-dev glslang-tools spirv-tools libfreetype-dev libfontconfig-dev" >&2
++    echo "  Fedora: sudo dnf install clang cmake ninja-build python3 pkgconf vulkan-headers vulkan-loader SDL2-devel glslang-devel freetype-devel fontconfig-devel" >&2
+     exit 1
+ fi
+ [ -f ps3recomp/CMakeLists.txt ] || { say "Getting the ps3recomp runtime (git submodule)..."; git submodule update --init; }
+-- 
+2.56.1
+

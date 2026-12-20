@@ -1,0 +1,30 @@
+From f86267b6a1d136ef60c8f2e77536aedf804796a4 Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 09:44:44 -0300
+Subject: [PATCH 6/6] README: the wedge flash and scissored clears are fixed;
+ bump ps3recomp
+
+---
+ README.md | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/README.md b/README.md
+index 3582705..ec612da 100644
+--- a/README.md
++++ b/README.md
+@@ -46,9 +46,9 @@ recompiled SPU code), and loads **the first level, the Introduction**, where the
+ game is live: it renders the level and answers the pad (START opens the
+ in-level pause menu).
+ 
+-Known limits: an occasional frame flashes a bright wedge, and depth/stencil
+-clears ignore the scissor. In-level the game holds
+-its 30 fps target. FMOD's runtime-relocated DSP plugins run through the SPU
++In-level the game holds its 30 fps target. (The bright wedge older builds
++flashed now and then was the tracer trails read per vertex, fixed in the
++runtime's vertex fetch; depth/stencil clears honour the scissor.) FMOD's runtime-relocated DSP plugins run through the SPU
+ interpreter.
+ 
+ **USA disc (BCUS98148):** its EBOOT is byte for byte the European one at every place the port
+-- 
+2.56.1
+

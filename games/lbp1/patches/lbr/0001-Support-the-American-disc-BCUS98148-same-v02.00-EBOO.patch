@@ -1,0 +1,351 @@
+From 30eac5026bc56f1d430180b4636a993d6006e571 Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:12:24 +0000
+Subject: [PATCH 1/6] Support the American disc (BCUS98148): same v02.00 EBOOT,
+ the port's folders follow PARAM.SFO's title id
+
+---
+ CMakeLists.txt         |  2 +-
+ README.md              |  8 ++++-
+ oneclick/build-lbp.ps1 | 11 +++---
+ src/port/cheats.cpp    |  2 +-
+ src/port/community.c   |  4 ++-
+ src/port/saves.c       |  9 +++--
+ src/port/title.c       | 81 ++++++++++++++++++++++++++++++++++++++++++
+ src/port/title.h       | 12 +++++++
+ src/port/trophies.c    |  6 ++--
+ src/port/unlock.c      | 10 +++---
+ tools/relift.py        | 10 +++---
+ 11 files changed, 133 insertions(+), 22 deletions(-)
+ create mode 100644 src/port/title.c
+ create mode 100644 src/port/title.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 57991a2..75ae1a6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-# LittleBigRecomp -- LittleBigPlanet (BCES00141, v02.00) statically recompiled
++# LittleBigRecomp -- LittleBigPlanet (v02.00: BCES00141 or BCUS98148) statically recompiled
+ # onto the ps3recomp runtime (git submodule in ps3recomp/).
+ #
+ #   python tools/relift.py              # lift game/EBOOT.elf -> src/recomp, src/gen
+diff --git a/README.md b/README.md
+index 3f1d730..aca23d9 100644
+--- a/README.md
++++ b/README.md
+@@ -6,7 +6,8 @@
+ > This project never asks you to paste one: the only PowerShell it uses is in its own files and releases.
+ > If a comment tells you to run one, don't, and report it.
+ 
+-A static recompilation of **LittleBigPlanet** (PS3, BCES00141, disc v02.00) to a
++A static recompilation of **LittleBigPlanet** (PS3, disc v02.00: the European BCES00141 or the
++American BCUS98148, which carry the same EBOOT) to a
+ native macOS arm64 or Windows x86_64 executable. The game's PowerPC code is lifted to C++ ahead of
+ time, and so is every SPU program it runs (FMOD, Bink, the WWS physics/job
+ manager policy module and its 43 job modules, a voice-codec job). Everything is
+@@ -50,6 +51,11 @@ clears ignore the scissor. In-level the game holds
+ its 30 fps target. FMOD's runtime-relocated DSP plugins run through the SPU
+ interpreter.
+ 
++**USA disc (BCUS98148):** its EBOOT is byte for byte the European one at every place the port
++hooks (the game carries every region's title id and reads which one it is from `PARAM.SFO`), and the
++whole lift runs on it. The port's own folders (saves, trophies, the unlock tool, community levels)
++follow the disc's title id.
++
+ **Windows:** runs from the Pod through the story map into levels, at the console's speed, with
+ a settings menu. Its Levels page downloads and plays community levels from 2008, one at a time: run
+ **Get Community Levels.bat** once (beside Play LittleBigPlanet) to get their list ([docs/LEVELS.md](docs/LEVELS.md)). First Steps has been played from start to scoreboard, its prizes and the next
+diff --git a/oneclick/build-lbp.ps1 b/oneclick/build-lbp.ps1
+index 3970e54..a5e4367 100644
+--- a/oneclick/build-lbp.ps1
++++ b/oneclick/build-lbp.ps1
+@@ -139,7 +139,7 @@ try {
+     Add-Type -AssemblyName System.Windows.Forms
+     if (-not (Test-Path 'disc\PS3_GAME')) {
+         if (-not $Disc) {
+-            Say 'Pick YOUR OWN LittleBigPlanet disc (Europe, BCES00141): its .iso file.'
++            Say 'Pick YOUR OWN LittleBigPlanet disc (Europe BCES00141 or USA BCUS98148): its .iso file.'
+             Write-Host '  (Already extracted? Press Cancel, then pick the folder that has PS3_GAME in it.)'
+             $f = New-Object System.Windows.Forms.OpenFileDialog
+             $f.Title = 'Your own LittleBigPlanet disc (.iso)'; $f.Filter = 'Disc image (*.iso)|*.iso'
+@@ -168,11 +168,12 @@ try {
+         }
+         if (-not (Test-Path 'disc\PS3_GAME')) { Fail 'the disc has no PS3_GAME folder. Is it LittleBigPlanet?' }
+     }
+-    # the port is built from one disc's code (Europe, BCES00141): say so now, not halfway through the build
++    # the port is built from the v02.00 EBOOT, which the European (BCES00141) and American (BCUS98148)
++    # discs share: say so now for any other disc, not halfway through the build
+     $id = Get-DiscId 'disc\PS3_GAME\PARAM.SFO'
+-    if ($id -and $id -ne 'BCES00141') {
+-        Fail ("this disc is $id. The port only works with the European disc (BCES00141) for now: the game's code " +
+-              'is different on other discs. Asked for in github.com/meandmydawgcoco-collab/LittleBigRecomp/issues')
++    if ($id -and $id -ne 'BCES00141' -and $id -ne 'BCUS98148') {
++        Fail ("this disc is $id. The port works with the European (BCES00141) and American (BCUS98148) discs: " +
++              'other discs are untried. Asked for in github.com/meandmydawgcoco-collab/LittleBigRecomp/issues')
+     }
+     if (-not (Test-Path 'game\EBOOT.elf')) {
+         if (-not $Eboot) {
+diff --git a/src/port/cheats.cpp b/src/port/cheats.cpp
+index af8754d..7ca54b8 100644
+--- a/src/port/cheats.cpp
++++ b/src/port/cheats.cpp
+@@ -1,4 +1,4 @@
+-/* What the menu changes inside the game (BCES00141 02.00): cheats, the sound
++/* What the menu changes inside the game (v02.00, the same EBOOT on BCES00141 and BCUS98148): cheats, the sound
+  * groups, and switches the game's makers left in it. Called from the lifted
+  * code where tools/relift.py put a hook, always on the game's own thread. */
+ #include "ppu_recomp.h"
+diff --git a/src/port/community.c b/src/port/community.c
+index 4054f30..9f779c3 100644
+--- a/src/port/community.c
++++ b/src/port/community.c
+@@ -12,6 +12,7 @@
+  * nothing done there reaches the story. It is made while the game starts,
+  * before anything is open, and only lasts for that start. */
+ #include "community.h"
++#include "title.h"
+ #ifdef _WIN32
+ #include <windows.h>
+ #include <winhttp.h>
+@@ -467,7 +468,8 @@ void lbp_level_at_start(void)
+         snprintf(from, sizeof from, "%s\\game", hdd);
+         mirror(from, WORLD "\\game", 1);
+         if (put_level(hdd, root, names, n)) {
+-            const char* installed = WORLD "\\game\\BCES00141\\USRDIR\\data.farc";
++            char installed[512];
++            snprintf(installed, sizeof installed, WORLD "\\game\\%s\\USRDIR\\data.farc", lbp_title_id());
+             DeleteFileA(installed);
+             if (!CreateHardLinkA(installed, WORLD "\\PS3_GAME\\USRDIR\\data.farc", NULL))
+                 CopyFileA(WORLD "\\PS3_GAME\\USRDIR\\data.farc", installed, FALSE);
+diff --git a/src/port/saves.c b/src/port/saves.c
+index d504b3a..4253b58 100644
+--- a/src/port/saves.c
++++ b/src/port/saves.c
+@@ -3,6 +3,7 @@
+  * the newer. A backup has both, in backups/<number>. Bringing one back first
+  * backs up what it replaces, and only happens before the game opens anything. */
+ #include "saves.h"
++#include "title.h"
+ #ifdef _WIN32
+ #include <windows.h>
+ #include <stdio.h>
+@@ -11,14 +12,16 @@
+ static const char* const k_marker = "backups\\restore-at-start";
+ 
+ static const struct { const char* name; const char* place; } k_parts[] = {
+-    { "save",  "home\\00000001\\savedata\\BCES00141" },
+-    { "quick", "game\\BCES00141\\USRDIR\\output\\quick" },
++    { "save",  "home\\00000001\\savedata\\%s" },   /* %s: the disc's title id */
++    { "quick", "game\\%s\\USRDIR\\output\\quick" },
+ };
+ 
+ static void part_dir(char* out, size_t n, int part)
+ {
+     const char* root = getenv("PS3_VFS_ROOT");
+-    snprintf(out, n, "%s\\%s", root && *root ? root : "hdd", k_parts[part].place);
++    char place[256];
++    snprintf(place, sizeof place, k_parts[part].place, lbp_title_id());
++    snprintf(out, n, "%s\\%s", root && *root ? root : "hdd", place);
+ }
+ static int there(const char* path) { return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES; }
+ 
+diff --git a/src/port/title.c b/src/port/title.c
+new file mode 100644
+index 0000000..b243cb9
+--- /dev/null
++++ b/src/port/title.c
+@@ -0,0 +1,81 @@
++/* Which disc this is: LittleBigPlanet ships one EBOOT for every region (it
++ * carries BCES00141, BCUS98148, BCJS and BCAS inside), and the disc's
++ * PARAM.SFO says which one it is. The game's own folders (savedata, the
++ * install, trophies) are named after it, so the port's are too. */
++#include "title.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
++#define LBP_DEFAULT_TITLE "BCES00141"
++
++static unsigned le16(const unsigned char* p) { return p[0] | p[1] << 8; }
++static unsigned le32(const unsigned char* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
++
++/* a title id looks like BCES00141: four letters, five digits */
++static int looks_like_id(const char* s)
++{
++    if (strlen(s) != 9) return 0;
++    for (int i = 0; i < 4; i++) if (s[i] < 'A' || s[i] > 'Z') return 0;
++    for (int i = 4; i < 9; i++) if (s[i] < '0' || s[i] > '9') return 0;
++    return 1;
++}
++
++/* TITLE_ID from a PARAM.SFO, or 0 */
++static int read_sfo(const char* path, char* out, size_t cap)
++{
++    FILE* f = fopen(path, "rb");
++    if (!f) return 0;
++    unsigned char d[8192];
++    const size_t n = fread(d, 1, sizeof d, f);
++    fclose(f);
++    if (n < 20 || memcmp(d, "\0PSF", 4)) return 0;
++    const unsigned keys = le32(d + 8), data = le32(d + 12), count = le32(d + 16);
++    for (unsigned i = 0; i < count && 20 + 16 * (i + 1) <= n; i++) {
++        const unsigned char* e = d + 20 + 16 * i;
++        const unsigned key = keys + le16(e), len = le32(e + 4), at = data + le32(e + 12);
++        if (key >= n || at + len > n) continue;
++        if (strncmp((const char*)d + key, "TITLE_ID", n - key)) continue;
++        size_t k = 0;
++        while (k < len && k + 1 < cap && d[at + k]) { out[k] = (char)d[at + k]; k++; }
++        out[k] = 0;
++        return looks_like_id(out);
++    }
++    return 0;
++}
++
++static void env(const char* name, char* out, size_t cap)
++{
++    out[0] = 0;
++#ifdef _WIN32
++    /* not getenv: boot_main.cpp's remembers the first answer it gives */
++    const DWORD got = GetEnvironmentVariableA(name, out, (DWORD)cap);
++    if (!got || got >= cap) out[0] = 0;
++#else
++    const char* v = getenv(name);
++    if (v) { strncpy(out, v, cap - 1); out[cap - 1] = 0; }
++#endif
++}
++
++const char* lbp_title_id(void)
++{
++    static char id[16];
++    if (id[0]) return id;
++    char root[1024], path[1100];
++    static const char* const roots[] = { "PS3_VFS_ROOT", "PS3_HDD0_ROOT" };
++    for (int r = 0; r < 2 && !id[0]; r++) {
++        env(roots[r], root, sizeof root);
++        if (!root[0]) continue;
++        snprintf(path, sizeof path, "%s/PS3_GAME/PARAM.SFO", root);
++        if (!read_sfo(path, id, sizeof id)) id[0] = 0;
++    }
++    static const char* const local[] = { "hdd/PS3_GAME/PARAM.SFO", "disc/PS3_GAME/PARAM.SFO" };
++    for (int i = 0; i < 2 && !id[0]; i++)
++        if (!read_sfo(local[i], id, sizeof id)) id[0] = 0;
++    if (!id[0]) strcpy(id, LBP_DEFAULT_TITLE);
++    fprintf(stderr, "[title] %s\n", id);
++    return id;
++}
+diff --git a/src/port/title.h b/src/port/title.h
+new file mode 100644
+index 0000000..b7adcbd
+--- /dev/null
++++ b/src/port/title.h
+@@ -0,0 +1,12 @@
++#pragma once
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* The disc's title id from its PARAM.SFO: BCES00141 (Europe) or BCUS98148
++ * (USA), which share one EBOOT. BCES00141 when no PARAM.SFO is found. */
++const char* lbp_title_id(void);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/port/trophies.c b/src/port/trophies.c
+index e5402f5..bfa8093 100644
+--- a/src/port/trophies.c
++++ b/src/port/trophies.c
+@@ -3,6 +3,7 @@
+  * runtime's sceNpTrophy keeps (gamedata/trophies/NPWR00160.json). A trophy won
+  * while playing is shown for a few seconds in the corner. */
+ #include "trophies.h"
++#include "title.h"
+ #include "settings.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -113,8 +114,9 @@ static int read_names(const char* trp)
+ static void find_names(void)
+ {
+     static const char* const roots[] = { "PS3_HDD0_ROOT", "PS3_VFS_ROOT" };
+-    static const char* const at[] = { "game/BCES00141/TROPDIR/NPWR00160_00/TROPHY.TRP",
+-                                      "PS3_GAME/TROPDIR/NPWR00160_00/TROPHY.TRP" };
++    char installed[128];   /* the same trophy set, NPWR00160, on every region's disc */
++    snprintf(installed, sizeof installed, "game/%s/TROPDIR/NPWR00160_00/TROPHY.TRP", lbp_title_id());
++    const char* const at[] = { installed, "PS3_GAME/TROPDIR/NPWR00160_00/TROPHY.TRP" };
+     char p[1024];
+     for (int r = 0; r < 2; r++) {
+         const char* root = getenv(roots[r]);
+diff --git a/src/port/unlock.c b/src/port/unlock.c
+index 5d47698..90806ab 100644
+--- a/src/port/unlock.c
++++ b/src/port/unlock.c
+@@ -5,6 +5,7 @@
+  * progress and prize-bubble counts aren't touched. The first change keeps a copy
+  * of the profile as it was (littlefartN.before-unlock). */
+ #include "unlock.h"
++#include "title.h"
+ #include "settings.h"
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -71,8 +72,9 @@ void lbp_unlock_at_start(void)
+     const char* vfs = gv && gv < sizeof vfs_buf ? vfs_buf : NULL;
+     char top[MAX_PATH], dir[MAX_PATH], prof[MAX_PATH], list[MAX_PATH], java[MAX_PATH], cp[2 * MAX_PATH];
+     if (!hdd || !vfs || !top_folder(top, sizeof top)) return;
+-    snprintf(dir, sizeof dir, "%s\\game\\BCES00141_USER1\\USRDIR", hdd);
+-    snprintf(list, sizeof list, "%s\\game\\BCES00141_USER1\\unlock-all-added.txt", hdd);
++    const char* id = lbp_title_id();
++    snprintf(dir, sizeof dir, "%s\\game\\%s_USER1\\USRDIR", hdd, id);
++    snprintf(list, sizeof list, "%s\\game\\%s_USER1\\unlock-all-added.txt", hdd, id);
+     const int want = lbp_setting(LBP_UNLOCK_ALL) != 0;
+     const int have = GetFileAttributesA(list) != INVALID_FILE_ATTRIBUTES;
+     if (want == have) return;
+@@ -88,8 +90,8 @@ void lbp_unlock_at_start(void)
+     if (want && GetFileAttributesA(keep) == INVALID_FILE_ATTRIBUTES) CopyFileA(prof, keep, TRUE);
+     static char cmd[8192];
+     if (want)
+-        snprintf(cmd, sizeof cmd, "\"%s\" -cp \"%s\" LbpUnlock add \"%s\" \"%s\" \"%s\\PS3_GAME\\USRDIR\" \"%s\\game\\BCES00141\\USRDIR\"",
+-                 java, cp, prof, list, vfs, hdd);
++        snprintf(cmd, sizeof cmd, "\"%s\" -cp \"%s\" LbpUnlock add \"%s\" \"%s\" \"%s\\PS3_GAME\\USRDIR\" \"%s\\game\\%s\\USRDIR\"",
++                 java, cp, prof, list, vfs, hdd, id);
+     else
+         snprintf(cmd, sizeof cmd, "\"%s\" -cp \"%s\" LbpUnlock remove \"%s\" \"%s\"", java, cp, prof, list);
+     const int r = run(cmd);
+diff --git a/tools/relift.py b/tools/relift.py
+index f4eba43..4b99ca2 100644
+--- a/tools/relift.py
++++ b/tools/relift.py
+@@ -48,10 +48,11 @@ def guest_bytes(address, count):
+             data = d[offset + address - va:][:count]
+             if len(data) == count:
+                 return data
+-    raise SystemExit(f"0x{address:X} isn't in {EBOOT}: is it BCES00141's, disc v02.00?")
++    raise SystemExit(f"0x{address:X} isn't in {EBOOT}: is it the v02.00 disc's (BCES00141 or BCUS98148)?")
+ 
+ 
+-# the disc's own EBOOT (BCES00141, v02.00) at two of the places the port hooks: the lifted code is patched there,
++# the disc's own EBOOT (v02.00: the European BCES00141 and the American BCUS98148 discs carry the same one,
++# with every region's title id inside; PARAM.SFO says which disc it is) at two of the places the port hooks: the lifted code is patched there,
+ # so any other EBOOT fails halfway thru the lift w/ "not in exactly one lifted file". The 1.30 update's EBOOT (what
+ # RPCS3 runs once the update's installed, in dev_hdd0/game/BCES00141/USRDIR) has other code at both
+ DISC_CODE = {0x145654: "83ba00042f9d0000", 0x23078: "7c6c42e6485f596d"}
+@@ -68,10 +69,11 @@ def eboot_problem():
+     if all(code(a) == want for a, want in DISC_CODE.items()):
+         return None
+     if all(code(a) == want for a, want in UPDATE_130_CODE.items()):
+-        return ("this EBOOT.elf is from the game's 1.30 update (dev_hdd0/game/BCES00141 in RPCS3), not from the disc. "
++        return ("this EBOOT.elf is from the game's 1.30 update (dev_hdd0/game/<title id> in RPCS3), not from the disc. "
+                 "The port is made from the disc's own EBOOT: decrypt PS3_GAME/USRDIR/EBOOT.BIN from your disc "
+                 "(or the .iso) and pick that one.")
+-    return ("this EBOOT.elf isn't the European disc's (BCES00141, v02.00): the port is made from that one only. "
++    return ("this EBOOT.elf isn't the v02.00 disc's (the European BCES00141 and the American BCUS98148 share it): "
++            "the port is made from that one only. "
+             "Decrypt PS3_GAME/USRDIR/EBOOT.BIN from your own disc (not an update's or another region's) and pick it.")
+ 
+ 
+-- 
+2.56.1
+

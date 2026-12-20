@@ -1,0 +1,58 @@
+From de20775bef058d73dc49080fa267ac7dfe961ad7 Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 09:27:19 -0300
+Subject: [PATCH 5/6] Linux: keep translated shaders on disk between runs
+ (~/.cache/littlebigrecomp/spirv)
+
+---
+ src/port/defaults.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/src/port/defaults.c b/src/port/defaults.c
+index 0efdeeb..e965c6d 100644
+--- a/src/port/defaults.c
++++ b/src/port/defaults.c
+@@ -6,6 +6,18 @@
+ #include <string.h>
+ #ifdef _WIN32
+ #include <windows.h>
++#else
++#include <stdio.h>
++#include <sys/stat.h>
++
++static void mkdir_p(const char* path)
++{
++    char p[1024];
++    snprintf(p, sizeof p, "%s", path);
++    for (char* c = p + 1; *c; c++)
++        if (*c == '/') { *c = 0; mkdir(p, 0755); *c = '/'; }
++    mkdir(p, 0755);
++}
+ #endif
+ 
+ static void use(const char* name, const char* value)
+@@ -116,6 +128,21 @@ static void lbp_defaults(void)
+     use("PS3RECOMP_VK_WINDOW", "1");
+     use("PS3RECOMP_VK_DIRECT_PRESENT", "1");
+     use("VK_DRAW_BATCH", "1");
++    /* Keep the translated shaders between runs: translating one the first
++     * time it is drawn is what makes the odd 80 ms frame. */
++    if (!getenv("PS3RECOMP_SPIRV_CACHE")) {
++        char dir[1024];
++        const char* xdg = getenv("XDG_CACHE_HOME");
++        const char* home = getenv("HOME");
++        int n = (xdg && *xdg) ? snprintf(dir, sizeof dir, "%s/littlebigrecomp", xdg)
++              : (home && *home) ? snprintf(dir, sizeof dir, "%s/.cache/littlebigrecomp", home) : -1;
++        if (n > 0 && n < (int)sizeof dir - 8) {
++            mkdir_p(dir);
++            strcat(dir, "/spirv");
++            mkdir(dir, 0755);
++            use("PS3RECOMP_SPIRV_CACHE", dir);
++        }
++    }
+ #endif
+ }
+ 
+-- 
+2.56.1
+

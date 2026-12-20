@@ -1,0 +1,9 @@
+# Nada do jogo entra aqui: disco, EBOOT, firmware, saves e código gerado ficam no seu PC.
+*.elf
+*.BIN
+*.SFO
+*.pkg
+*.iso
+dev_flash/
+__pycache__/
+*.pyc

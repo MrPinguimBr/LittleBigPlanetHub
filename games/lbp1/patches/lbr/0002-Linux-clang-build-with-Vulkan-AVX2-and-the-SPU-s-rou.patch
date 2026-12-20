@@ -1,0 +1,241 @@
+From fdcfcb9603effd1188e13ba51ef55b08a2de4c0c Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:19:14 +0000
+Subject: [PATCH 2/6] Linux: clang build with Vulkan, AVX2 and the SPU's
+ rounding; run.sh finds RPCS3's firmware; tools/build-linux.sh
+
+---
+ .gitignore           |  2 ++
+ CMakeLists.txt       | 40 +++++++++++++++++++---
+ run.sh               | 18 +++++++++-
+ src/port/defaults.c  |  7 ++++
+ tools/build-linux.sh | 79 ++++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 140 insertions(+), 6 deletions(-)
+ create mode 100755 tools/build-linux.sh
+
+diff --git a/.gitignore b/.gitignore
+index b8691a1..e8c5571 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -21,3 +21,5 @@ spu_miss/
+ settings.ini
+ backups/
+ levels/
++disc
++.venv/
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 75ae1a6..19a8158 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -20,6 +20,13 @@ if(WIN32 AND NOT MSVC)
+         "Use \"oneclick\\Build LittleBigPlanet.bat\" (or tools\\build.bat), and delete the build folder "
+         "first: it remembers the compiler.")
+ endif()
++# Linux builds with clang too: the SPU dispatch's musttail fast path and the
++# lifted code's options are clang's. "bash tools/build-linux.sh" picks it.
++if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
++    message(FATAL_ERROR "LittleBigRecomp builds on Linux with clang, not ${CMAKE_CXX_COMPILER_ID}. "
++        "Use \"bash tools/build-linux.sh\", or delete the build folder and pass "
++        "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++")
++endif()
+ set(CMAKE_C_STANDARD 17)
+ set(CMAKE_CXX_STANDARD 20)
+ 
+@@ -43,13 +50,27 @@ if(WIN32)
+     if(NOT PS3RECOMP_RSX_VULKAN)
+         message(STATUS "No Vulkan SDK (https://vulkan.lunarg.com): building with Direct3D 12 only")
+     endif()
++elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
++    # Linux renders with Vulkan in an SDL window (the runtime's Linux backend), with
++    # the title's own shaders through glslang. Without the headers: headless only.
++    find_path(LBP_VULKAN_H vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/include")
++    if(LBP_VULKAN_H)
++        option(PS3RECOMP_RSX_VULKAN "Build the Vulkan RSX backend" ON)
++    else()
++        message(WARNING "No Vulkan headers (Arch: vulkan-headers, Debian: libvulkan-dev): "
++            "the build runs headless, without a window")
++    endif()
+ endif()
+ # x86: AVX2, FMA and BMI2 (any PC processor since about 2015). The SPU's shifts,
+ # conversions and floats are a few instructions with them and loops over the
+ # lanes without, and a guest fmadd is one instruction instead of a library call.
+ option(LBP_X86_V3 "Build for x86-64-v3 processors (AVX2, FMA)" ON)
+-if(LBP_X86_V3 AND WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+-    add_compile_options("/clang:-march=x86-64-v3" "/clang:-ffp-contract=off")
++if(LBP_X86_V3 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
++    if(WIN32)
++        add_compile_options("/clang:-march=x86-64-v3" "/clang:-ffp-contract=off")
++    else()
++        add_compile_options(-march=x86-64-v3 -ffp-contract=off)
++    endif()
+     # SPU code runs with the processor rounding toward zero, as the SPU does.
+     add_compile_definitions(SPU_X86_RZ=1)
+ endif()
+@@ -61,9 +82,13 @@ set(LBP_PGO_DATA "" CACHE FILEPATH "The merged counts, for LBP_PGO=use")
+ if(LBP_PGO STREQUAL "gen")
+     add_compile_options(-fprofile-generate)
+     add_compile_definitions(LBP_PGO_GEN=1)
+-    get_filename_component(_llvm "${CMAKE_CXX_COMPILER}" DIRECTORY)
+-    file(GLOB _clang_rt "${_llvm}/../lib/clang/*/lib/windows")
+-    add_link_options("/LIBPATH:${_clang_rt}" clang_rt.profile-x86_64.lib)
++    if(WIN32)
++        get_filename_component(_llvm "${CMAKE_CXX_COMPILER}" DIRECTORY)
++        file(GLOB _clang_rt "${_llvm}/../lib/clang/*/lib/windows")
++        add_link_options("/LIBPATH:${_clang_rt}" clang_rt.profile-x86_64.lib)
++    else()
++        add_link_options(-fprofile-generate)
++    endif()
+ elseif(LBP_PGO STREQUAL "use")
+     file(TO_CMAKE_PATH "${LBP_PGO_DATA}" LBP_PGO_DATA)
+     add_compile_options("-fprofile-use=${LBP_PGO_DATA}" -Wno-profile-instr-unprofiled
+@@ -122,6 +147,11 @@ if(WIN32)
+     # not used, until the calls go that deep.
+     target_link_options(LittleBigRecomp PRIVATE /STACK:536870912 /DEBUG)
+     target_compile_definitions(LittleBigRecomp PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
++elseif(UNIX AND NOT APPLE)
++    # The guest's main thread runs on the program's own, which gets its stack from
++    # "ulimit -s": run.sh raises it to the 512 MB Windows and macOS give it.
++    find_package(Threads REQUIRED)
++    target_link_libraries(LittleBigRecomp PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
+ endif()
+ 
+ # Lifted code type-puns guest memory, relies on wrapping signed arithmetic and
+diff --git a/run.sh b/run.sh
+index b4d92e7..7a576d6 100755
+--- a/run.sh
++++ b/run.sh
+@@ -5,11 +5,27 @@ cd "$(dirname "$0")"
+ mkdir -p hdd
+ [ -e hdd/PS3_GAME ] || ln -s "$(cd disc && pwd)/PS3_GAME" hdd/PS3_GAME
+ export PS3_VFS_ROOT="${PS3_VFS_ROOT:-$PWD/hdd}"
+-export PS3_DEV_FLASH="${PS3_DEV_FLASH:-$HOME/Library/Application Support/rpcs3/dev_flash}"
++# The PS3 firmware's files, from an RPCS3 that has it installed.
++if [ -z "$PS3_DEV_FLASH" ]; then
++    for d in "$HOME/Library/Application Support/rpcs3/dev_flash" \
++             "${XDG_CONFIG_HOME:-$HOME/.config}/rpcs3/dev_flash" \
++             "$HOME/.var/app/net.rpcs3.RPCS3/config/rpcs3/dev_flash"; do
++        if [ -d "$d/sys/external" ]; then PS3_DEV_FLASH="$d"; break; fi
++    done
++fi
++if [ -z "$PS3_DEV_FLASH" ]; then
++    echo "The PS3 firmware wasn't found: install it in RPCS3 (File > Install Firmware)," >&2
++    echo "or point PS3_DEV_FLASH at its dev_flash folder." >&2
++    exit 1
++fi
++export PS3_DEV_FLASH
+ # FMOD relocates its codec/DSP plugins into local store at run time; no static
+ # lift can exist for those addresses, so they run through the SPU interpreter.
+ export SPU_INTERP_UNLIFTED="${SPU_INTERP_UNLIFTED:-1}"
+ # LBP runs even single-player as a local network session over loopback
+ # sockets; the offline libnet model leaves those calls unanswered.
+ export PS3_NET_SOCKETS="${PS3_NET_SOCKETS:-1}"
++# Every guest call is a host call, and the guest's main thread runs on the
++# program's own: give it the 512 MB of stack it gets on Windows and macOS.
++[ "$(uname)" = Linux ] && ulimit -s 524288 2>/dev/null
+ exec ./build/LittleBigRecomp game/EBOOT.elf "$@"
+diff --git a/src/port/defaults.c b/src/port/defaults.c
+index 93a7c01..5d41e55 100644
+--- a/src/port/defaults.c
++++ b/src/port/defaults.c
+@@ -69,6 +69,13 @@ static void lbp_defaults(void)
+     use("PS3RECOMP_VK_WINDOW", "1");
+     use("PS3RECOMP_VK_DIRECT_PRESENT", "1");
+     use("VK_DRAW_BATCH", "1");
++#elif defined(__linux__)
++    /* Linux: the same Vulkan draw engine as Windows, in an SDL window.
++     * PS3RECOMP_RSX_BACKEND=null runs headless instead. */
++    use("PS3RECOMP_VK_GUEST_PROGRAMS", "1");
++    use("PS3RECOMP_VK_WINDOW", "1");
++    use("PS3RECOMP_VK_DIRECT_PRESENT", "1");
++    use("VK_DRAW_BATCH", "1");
+ #endif
+ }
+ 
+diff --git a/tools/build-linux.sh b/tools/build-linux.sh
+new file mode 100755
+index 0000000..a7d389f
+--- /dev/null
++++ b/tools/build-linux.sh
+@@ -0,0 +1,79 @@
++#!/usr/bin/env bash
++# Build LittleBigRecomp on Linux: checks the tools, lifts game/EBOOT.elf when
++# it hasn't been (or changed), then compiles with clang and Ninja.
++#
++#   bash tools/build-linux.sh            lift if needed, then build
++#   bash tools/build-linux.sh --relift   lift again even if it's done
++#   JOBS=6 bash tools/build-linux.sh     how many files compile at once
++#
++# Needs disc/ (your extracted disc, or a link to it: disc/PS3_GAME) and
++# game/EBOOT.elf (your disc's EBOOT.BIN, decrypted). Then ./run.sh plays.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++
++say()  { printf '\033[1;36m==\033[0m %s\n' "$*"; }
++fail() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
++
++# ---- tools -------------------------------------------------------------------
++missing=()
++for c in clang clang++ cmake ninja python3 pkg-config; do command -v "$c" >/dev/null || missing+=("$c"); done
++[ -f /usr/include/vulkan/vulkan.h ] || [ -n "${VULKAN_SDK:-}" ] || missing+=("vulkan headers")
++pkg-config --exists sdl2 2>/dev/null || missing+=("SDL2")
++[ -d /usr/lib/cmake/glslang ] || [ -d /usr/lib64/cmake/glslang ] || [ -d /usr/lib/x86_64-linux-gnu/cmake/glslang ] \
++    || missing+=("glslang")
++if [ ${#missing[@]} -gt 0 ]; then
++    echo "Missing: ${missing[*]}" >&2
++    echo "  Arch/CachyOS: sudo pacman -S --needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang" >&2
++    echo "  Debian/Ubuntu: sudo apt install clang cmake ninja-build python3-venv pkg-config libvulkan-dev libsdl2-dev glslang-dev glslang-tools spirv-tools" >&2
++    echo "  Fedora: sudo dnf install clang cmake ninja-build python3 pkgconf vulkan-headers vulkan-loader SDL2-devel glslang-devel" >&2
++    exit 1
++fi
++[ -f ps3recomp/CMakeLists.txt ] || { say "Getting the ps3recomp runtime (git submodule)..."; git submodule update --init; }
++
++# ---- your game -----------------------------------------------------------------
++[ -d disc/PS3_GAME ] || fail "disc/PS3_GAME is missing: link your extracted disc there (ln -s '/path/to/LittleBigPlanet' disc)
++       or extract your .iso: python3 tools/extract_iso.py game.iso disc"
++[ -f game/EBOOT.elf ] || fail "game/EBOOT.elf is missing: your disc's PS3_GAME/USRDIR/EBOOT.BIN, decrypted (RPCS3: Utilities > Decrypt PS3 Binaries)"
++
++# ---- the lift's Python tools, in a venv of their own -----------------------------
++if [ ! -x .venv/bin/python ]; then
++    say "Setting up the Python tools (.venv)..."
++    python3 -m venv .venv
++fi
++if ! .venv/bin/python -c "import capstone, Crypto, construct, tabulate, tqdm" 2>/dev/null; then
++    .venv/bin/python -m pip install -q --upgrade pip
++    .venv/bin/python -m pip install -q -r ps3recomp/requirements.txt
++fi
++PY=.venv/bin/python
++
++"$PY" tools/relift.py check || exit 1
++
++# ---- lift ------------------------------------------------------------------------
++stamp=analysis/.lifted-from
++want="$(sha1sum game/EBOOT.elf | cut -d' ' -f1) $(git -C ps3recomp rev-parse HEAD 2>/dev/null || echo ?) $(sha1sum tools/relift.py | cut -d' ' -f1)"
++if [ "${1:-}" = "--relift" ] || [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$want" ] \
++   || ! ls src/recomp/ppu_recomp_000.cpp >/dev/null 2>&1; then
++    say "Lifting the game's code (a few minutes)..."
++    "$PY" tools/relift.py
++    mkdir -p analysis && echo "$want" > "$stamp"
++else
++    say "Already lifted from this EBOOT (bash tools/build-linux.sh --relift to lift again)"
++fi
++
++# ---- build -------------------------------------------------------------------------
++# Each lifted file is big: about 2.5 GB of memory per file being compiled.
++if [ -z "${JOBS:-}" ]; then
++    mem_kb=$(awk '/MemAvailable/ {print $2}' /proc/meminfo)
++    JOBS=$(( mem_kb / 2600000 )); [ "$JOBS" -lt 1 ] && JOBS=1
++    [ "$JOBS" -gt "$(nproc)" ] && JOBS=$(nproc)
++fi
++if [ -f build/CMakeCache.txt ] && ! grep -q 'CMAKE_CXX_COMPILER:.*clang' build/CMakeCache.txt; then
++    say "build/ was set up with another compiler: starting it again"
++    rm -rf build
++fi
++say "Configuring (clang, Ninja)..."
++cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
++      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ >/dev/null
++say "Compiling with $JOBS jobs (the first time takes a while)..."
++cmake --build build --target LittleBigRecomp -j "$JOBS"
++say "Done. Play with: ./run.sh"
+-- 
+2.56.1
+

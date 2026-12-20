@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LBP Hub</title>
+<style>
+:root{
+  --bg:#14121a; --panel:#1d1a26; --panel2:#262233; --line:#353046;
+  --ink:#f1ece4; --muted:#a59db4; --accent:#f2a541; --accent2:#e2683c;
+  --ok:#7fd18b; --warn:#f2c14e; --bad:#ef6f6c; --radius:16px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+  font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif}
+button{font:inherit;cursor:pointer}
+.app{display:grid;grid-template-columns:280px 1fr;height:100%}
+aside{background:var(--panel);border-right:1px solid var(--line);padding:22px 16px;display:flex;flex-direction:column;gap:18px}
+.brand{display:flex;align-items:center;gap:12px;padding:0 6px}
+.brand svg{flex:none}
+.brand b{display:block;font-size:17px;letter-spacing:.3px}
+.brand small{color:var(--muted);font-size:12px}
+.lib-title{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:1.2px;padding:0 6px}
+.game{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:transparent;border:1px solid transparent;
+  color:var(--ink);border-radius:12px;padding:10px}
+.game:hover{background:var(--panel2)}
+.game.sel{background:var(--panel2);border-color:var(--line)}
+.game[disabled]{opacity:.45;cursor:default}
+.badge{width:40px;height:40px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:17px;flex:none;
+  background:linear-gradient(135deg,var(--accent),var(--accent2));color:#241b12}
+.game[disabled] .badge{background:var(--line);color:var(--muted)}
+.game span small{display:block;color:var(--muted);font-size:12px}
+main{overflow:auto;padding:28px 34px 40px}
+.hero{border-radius:22px;padding:28px;position:relative;overflow:hidden;
+  background:radial-gradient(120% 140% at 100% 0%,#3a2a4f 0%,transparent 55%),linear-gradient(135deg,#2a2236,#1b1824);
+  border:1px solid var(--line)}
+.hero h1{margin:0 0 4px;font-size:30px}
+.hero p{margin:0;color:var(--muted)}
+.hero .orb{position:absolute;right:-40px;top:-40px;opacity:.9;pointer-events:none}
+.hero .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px;position:relative}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--ink);border-radius:12px;padding:10px 16px}
+.btn:hover{border-color:#4a4360}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#241b12;border:0;font-weight:700;padding:12px 22px}
+.btn.danger{color:var(--bad)}
+.btn:disabled{opacity:.5;cursor:default}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;margin-top:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px}
+.card h2{margin:0 0 14px;font-size:16px}
+.checks{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.checks li{display:grid;grid-template-columns:22px 1fr auto;gap:10px;align-items:start}
+.dot{width:12px;height:12px;border-radius:50%;margin-top:5px;background:var(--bad)}
+.dot.ok{background:var(--ok)} .dot.warn{background:var(--warn)}
+.checks small{display:block;color:var(--muted);font-size:12.5px;word-break:break-all}
+.field{display:flex;gap:8px;margin-top:10px}
+.field input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:10px;color:var(--ink);padding:9px 12px;font:inherit}
+.backups{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:8px;max-height:220px;overflow:auto}
+.backups li{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--bg);border-radius:10px;padding:8px 12px}
+.backups small{color:var(--muted)}
+.muted{color:var(--muted)}
+pre{margin:0;background:#0d0c12;border:1px solid var(--line);border-radius:12px;padding:14px;height:260px;overflow:auto;
+  font:12.5px/1.45 ui-monospace,"JetBrains Mono","Fira Code",monospace;white-space:pre-wrap;color:#d9d3e6}
+.logbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px}
+.toast{position:fixed;right:22px;bottom:22px;background:var(--panel2);border:1px solid var(--line);border-left:4px solid var(--accent);
+  border-radius:12px;padding:12px 16px;max-width:420px;box-shadow:0 10px 30px #0008;opacity:0;transform:translateY(10px);transition:.2s}
+.toast.show{opacity:1;transform:none}
+.toast.err{border-left-color:var(--bad)}
+.soon{display:grid;place-items:center;text-align:center;height:60vh;color:var(--muted)}
+.pill{display:inline-block;font-size:12px;padding:3px 9px;border-radius:99px;background:var(--panel2);border:1px solid var(--line);color:var(--muted);margin-left:8px;vertical-align:middle}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="brand">
+      <svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+        <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f2a541"/><stop offset="1" stop-color="#e2683c"/></linearGradient></defs>
+        <circle cx="20" cy="20" r="13" fill="url(#g)"/>
+        <ellipse cx="20" cy="21" rx="19" ry="6" fill="none" stroke="#a59db4" stroke-width="2" transform="rotate(-18 20 21)"/>
+        <circle cx="15" cy="15" r="3" fill="#fff" opacity=".35"/>
+      </svg>
+      <div><b>LBP Hub</b><small>central dos recomps</small></div>
+    </div>
+    <div class="lib-title">Biblioteca</div>
+    <div id="library"></div>
+    <div style="margin-top:auto" class="muted"><small>Só roda no seu PC (127.0.0.1). Os jogos usam o seu disco e o firmware do RPCS3.</small></div>
+  </aside>
+  <main id="main"><div class="soon">Carregando…</div></main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const TOKEN = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+let games = [], sel = "lbp1", logName = null, logOff = 0, logBox = null;
+
+const $ = (s, el=document) => el.querySelector(s);
+const h = (tag, attrs={}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "onclick") e.addEventListener("click", v);
+    else if (k === "class") e.className = v;
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : String(k));
+  return e;
+};
+
+async function api(path, body) {
+  const r = await fetch(path, {method: body ? "POST" : "GET",
+    headers: {"X-Hub-Token": TOKEN, ...(body ? {"Content-Type": "application/json"} : {})},
+    body: body ? JSON.stringify(body) : undefined});
+  const j = await r.json().catch(() => ({error: "resposta inválida"}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+function toast(msg, err=false) {
+  const t = $("#toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "toast", 4200);
+}
+
+async function action(name, args={}, confirmMsg) {
+  if (confirmMsg && !confirm(confirmMsg)) return;
+  try { const r = await api("/api/action", {game: sel, action: name, args}); toast(r.message); }
+  catch (e) { toast(e.message, true); }
+  await refresh();
+}
+
+const when = t => t ? new Date(t * 1000).toLocaleString("pt-BR") : "";
+const size = b => b > 1e9 ? (b/1e9).toFixed(1)+" GB" : b > 1e6 ? (b/1e6).toFixed(1)+" MB" : Math.round(b/1e3)+" KB";
+
+function library() {
+  const box = $("#library"); box.replaceChildren();
+  const num = {lbp1: "1", lbp2: "2", lbp3: "3"};
+  for (const g of games) {
+    const ok = g.status === "disponivel";
+    box.append(h("button", {class: "game" + (g.id === sel ? " sel" : ""), disabled: !ok,
+                            onclick: () => { sel = g.id; render(); }},
+      h("div", {class: "badge"}, num[g.id] || "?"),
+      h("span", {}, g.name, h("small", {}, ok ? (g.playing ? "Jogando agora" : g.built ? "Pronto para jogar" : "Configurar")
+                                             : "Em breve"))));
+  }
+}
+
+const NEXT = {
+  setup: ["Instalar", () => action("setup")],
+  disc: ["Ligue o disco abaixo", null],
+  eboot: ["Adicione o EBOOT abaixo", null],
+  firmware: ["Instale o firmware no RPCS3", null],
+  build: ["Compilar", () => action("build")],
+  play: ["Jogar", () => action("play")],
+};
+
+function check(state, title, detail, extra) {
+  return h("li", {}, h("span", {class: "dot " + state}), h("div", {}, h("b", {}, title), detail ? h("small", {}, detail) : null), extra || h("span"));
+}
+
+function render() {
+  library();
+  const g = games.find(x => x.id === sel);
+  const main = $("#main");
+  if (!g || g.status !== "disponivel") {
+    main.replaceChildren(h("div", {class: "soon"}, h("div", {}, h("h1", {}, g ? g.name : ""), h("p", {}, "Esse jogo ainda vai chegar ao hub."))));
+    return;
+  }
+  const busy = g.job && g.job.running;
+  const [label, fn] = g.playing ? ["Fechar o jogo", () => action("stop")] : NEXT[g.next];
+  const hero = h("section", {class: "hero"},
+    h("svg", {class: "orb", width: "260", height: "260", viewBox: "0 0 260 260", "aria-hidden": "true"}),
+    h("h1", {}, g.name, g.disc ? h("span", {class: "pill"}, `${g.disc.title_id} · ${g.disc.region}`) : null),
+    h("p", {}, g.playing ? "O jogo está aberto. F1 abre o menu de configurações dentro dele."
+              : busy ? (g.job.name === "build" ? "Compilando… acompanhe no registro abaixo." : "Instalando… acompanhe no registro abaixo.")
+              : g.next === "play" ? "Tudo pronto." : "Siga os passos abaixo para deixar o jogo pronto."),
+    h("div", {class: "row"},
+      h("button", {class: "btn primary", disabled: busy || !fn, onclick: fn || null}, label),
+      g.installed && g.next === "play" && !g.playing ? h("button", {class: "btn", disabled: busy, onclick: () => action("build")}, "Recompilar") : null,
+      busy ? h("button", {class: "btn danger", onclick: () => action("stop")}, "Cancelar tarefa") : null,
+      g.installed ? h("button", {class: "btn", onclick: () => action("open_dir")}, "Abrir pasta") : null));
+  hero.querySelector(".orb").innerHTML =
+    '<circle cx="150" cy="110" r="78" fill="#f2a541" opacity=".14"/><circle cx="150" cy="110" r="50" fill="#e2683c" opacity=".18"/>' +
+    '<ellipse cx="150" cy="116" rx="118" ry="30" fill="none" stroke="#a59db4" stroke-opacity=".25" stroke-width="3" transform="rotate(-16 150 116)"/>';
+
+  // Setup card
+  const dirIn = h("input", {value: g.dir || "", placeholder: "~/recomps/LittleBigRecomp", spellcheck: "false"});
+  const discIn = h("input", {value: g.disc ? g.disc.path : "", placeholder: "Pasta do jogo (a que tem PS3_GAME)", spellcheck: "false"});
+  const ebootIn = h("input", {placeholder: "EBOOT.elf descriptografado pelo RPCS3", spellcheck: "false"});
+  const setup = h("section", {class: "card"}, h("h2", {}, "Configuração"),
+    h("ul", {class: "checks"},
+      check(g.installed ? "ok" : "", "Projeto instalado",
+            g.installed ? (g.hub_patches ? "Com as mudanças do hub" : "Sem as mudanças do hub (instale pelo hub numa pasta nova)") : "Ainda não está nessa pasta"),
+      check(g.disc ? (g.disc.supported ? "ok" : "warn") : "", "Disco do jogo",
+            g.disc ? `${g.disc.title_id} (${g.disc.region}) v${g.disc.version} — ${g.disc.path}` : "Aponte para a pasta do seu jogo (JB folder)"),
+      check(g.eboot ? "ok" : "", "EBOOT descriptografado", g.eboot ? "game/EBOOT.elf" : "No RPCS3: Utilities > Decrypt PS3 Binaries"),
+      check(g.firmware ? "ok" : "", "Firmware do PS3", g.firmware || "Instale o firmware no RPCS3 (File > Install Firmware)"),
+      check(g.built ? "ok" : "", "Compilado", g.built ? "em " + when(g.built_at) : "Leva uns minutos na primeira vez")),
+    h("div", {class: "field"}, dirIn, h("button", {class: "btn", onclick: () => action("set_dir", {dir: dirIn.value})}, "Usar pasta")),
+    h("div", {class: "field"}, discIn, h("button", {class: "btn", disabled: !g.installed, onclick: () => action("link_disc", {path: discIn.value})}, "Ligar disco")),
+    h("div", {class: "field"}, ebootIn, h("button", {class: "btn", disabled: !g.installed, onclick: () => action("set_eboot", {path: ebootIn.value})}, "Copiar EBOOT")));
+
+  // Saves card
+  const saves = h("section", {class: "card"}, h("h2", {}, "Saves"),
+    h("p", {class: "muted", style: "margin:0"}, g.save ? "Último save: " + when(g.save.modified) : "Nenhum save ainda."),
+    h("div", {class: "field"},
+      h("button", {class: "btn", disabled: !g.save, onclick: () => action("backup")}, "Fazer backup agora"),
+      h("button", {class: "btn", onclick: () => action("open_dir", {what: "backups"})}, "Abrir backups")),
+    g.backups.length ? h("ul", {class: "backups"}, g.backups.map(b =>
+      h("li", {}, h("span", {}, b.name.replace(/\.tar\.gz$/, ""), h("br"), h("small", {}, when(b.time) + " · " + size(b.size))),
+        h("button", {class: "btn", disabled: g.playing,
+          onclick: () => action("restore", {name: b.name}, `Restaurar ${b.name}?\nO save atual vira um backup antes, nada é apagado.`)}, "Restaurar"))))
+      : h("p", {class: "muted"}, "Sem backups ainda."),
+    h("h2", {style: "margin-top:18px"}, "Desempenho"),
+    h("p", {class: "muted", style: "margin:0 0 8px"}, "Cache de shaders: " + size(g.shader_cache) + ". Ele evita travadinhas; só limpe se algo parecer errado na tela."),
+    h("button", {class: "btn", disabled: g.playing || !g.shader_cache,
+      onclick: () => action("clear_cache", {}, "Limpar o cache de shaders? Ele é refeito enquanto você joga.")}, "Limpar cache"));
+
+  // Log card
+  const which = g.job && (g.job.running || !g.playing) ? g.job.log : g.play_log || (g.job && g.job.log);
+  logBox = h("pre", {}, "");
+  const logCard = h("section", {class: "card", style: "grid-column:1/-1"},
+    h("div", {class: "logbar"}, h("h2", {style: "margin:0"}, "Registro"),
+      h("small", {class: "muted"}, which ? which + (g.job && !g.job.running && g.job.rc != null && which === g.job.log ? (g.job.rc === 0 ? " · terminou bem" : ` · terminou com erro (${g.job.rc})`) : "") : "nada rodou ainda")),
+    logBox);
+  main.replaceChildren(hero, h("div", {class: "grid"}, setup, saves, logCard));
+  if (which !== logName) { logName = which; logOff = 0; logText = ""; }
+  logBox.textContent = logText; logBox.scrollTop = logBox.scrollHeight;
+}
+
+let logText = "";
+async function pollLog() {
+  if (!logName || !logBox) return;
+  try {
+    const r = await api(`/api/log?name=${encodeURIComponent(logName)}&offset=${logOff}`);
+    if (r.offset < logOff) logText = "";
+    if (r.text) {
+      const stick = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 30;
+      logText = (logText + r.text).slice(-200000);
+      logBox.textContent = logText;
+      if (stick) logBox.scrollTop = logBox.scrollHeight;
+    }
+    logOff = r.offset;
+  } catch {}
+}
+
+let lastSig = "";
+async function refresh() {
+  try {
+    const r = await api("/api/games");
+    games = r.games;
+    const sig = JSON.stringify(games);
+    if (sig !== lastSig) { lastSig = sig; render(); }
+  } catch (e) {
+    $("#main").replaceChildren(h("div", {class: "soon"}, h("div", {}, h("h1", {}, "Sem conexão com a central"),
+      h("p", {}, "Abra de novo com: python3 hub/lbphub.py"))));
+  }
+}
+
+refresh();
+setInterval(refresh, 2000);
+setInterval(pollLog, 700);
+</script>
+</body>
+</html>
