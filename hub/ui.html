@@ -184,7 +184,7 @@ function library() {
   const box = $("#library"); box.replaceChildren();
   for (const g of games) {
     const ok = g.status === "disponivel";
-    const line = !ok ? "Chega em breve" : g.playing ? "Jogando agora" : g.next === "play" ? "Pronto para jogar" : "Falta configurar";
+    const line = !ok ? (g.status === "em_progresso" ? "Trabalho em progresso" : "Chega em breve") : g.playing ? "Jogando agora" : g.next === "play" ? "Pronto para jogar" : "Falta configurar";
     box.append(h("button", {class: "tag", disabled: !ok, "aria-current": g.id === sel ? "true" : "false",
                             onclick: () => { sel = g.id; lastSig = ""; render(); }},
       h("b", {}, g.name), h("small", {}, line)));
@@ -226,7 +226,9 @@ function render() {
   const main = $("#main");
   if (!g || g.status !== "disponivel") {
     main.replaceChildren(h("div", {class: "soon"}, h("div", {}, h("h1", {}, g ? g.name : ""),
-      h("p", {}, "Ainda não tem um port dele na coleção. Quando tiver, ele aparece aqui pronto para configurar."))));
+      h("p", {}, g && g.status === "em_progresso"
+        ? "Trabalho em progresso: o port dele está sendo preparado. Quando estiver pronto, ele aparece aqui para configurar."
+        : "Ainda não tem um port dele na coleção. Quando tiver, ele aparece aqui pronto para configurar."))));
     return;
   }
   const busy = g.job && g.job.running;

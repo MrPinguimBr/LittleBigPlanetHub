@@ -78,7 +78,7 @@ def game_defs():
             continue
         g["_folder"] = f.parent
         out.append(g)
-    return out
+    return sorted(out, key=lambda g: (g.get("order", 99), g["name"]))
 
 
 def game_def(gid):
