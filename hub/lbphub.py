@@ -183,7 +183,7 @@ def status(g):
         info = read_sfo(sfo)
         title = info.get("TITLE_ID")
         s["disc"] = {"title_id": title, "region": g.get("title_ids", {}).get(title, "?"),
-                     "version": info.get("APP_VER") or info.get("VERSION", ""),
+                     "version": info.get("VERSION") or info.get("APP_VER", ""),
                      "supported": title in g.get("title_ids", {}),
                      "path": os.path.realpath(d / "disc") if (d / "disc").exists() else str(sfo.parent.parent)}
     eboot = d / "game" / "EBOOT.elf" if d else None
