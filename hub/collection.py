@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LBP Hub: a small local control panel for the LittleBigPlanet recompilations.
+"""LittleBigPlanet Collection: a small local control panel for the LittleBigPlanet recompilations.
 
 Runs a web server on 127.0.0.1 only and opens the panel in the browser. Every
 API call must carry the session's random token (sent in a header, which other
@@ -7,8 +7,8 @@ sites open in the same browser cannot add), so nothing but this panel can tell
 it to build, play or move saves. Only the fixed actions below exist: there is
 no way to run an arbitrary command through it.
 
-    python3 hub/lbphub.py            # opens the panel
-    python3 hub/lbphub.py --no-open  # prints the address instead
+    python3 hub/collection.py            # opens the panel
+    python3 hub/collection.py --no-open  # prints the address instead
 """
 import importlib.util
 import json
@@ -29,9 +29,9 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parent.parent
 HUB = ROOT / "hub"
 GAMES = ROOT / "games"
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lbphub" / "config.json"
-STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "lbphub"
-BACKUPS = Path.home() / "LBPHub" / "backups"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lbpcollection" / "config.json"
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "lbpcollection"
+BACKUPS = Path.home() / "LittleBigPlanetCollection" / "backups"
 SHADER_CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "littlebigrecomp" / "spirv"
 TOKEN = secrets.token_urlsafe(24)
 WINDOWS = os.name == "nt"
@@ -271,7 +271,7 @@ def need_dir(g):
 def act(gid, action, args):
     g = game_def(gid)
     if g.get("status") != "disponivel":
-        raise ApiError("Esse jogo ainda não está disponível no hub.")
+        raise ApiError("Esse jogo ainda não está disponível na coleção.")
     with LOCK:
         if action == "set_dir":
             p = Path(os.path.expanduser(str(args.get("dir", "")).strip()))
@@ -452,7 +452,7 @@ def restore(g, d, arc):
 # ------------------------------------------------------------------ http ---
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "LBPHub"
+    server_version = "LBPCollection"
 
     def log_message(self, *_):
         pass
@@ -528,10 +528,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send(500, {"ok": False, "error": f"Erro inesperado: {e}"})
 
 
+def migrate_old_names():
+    """Folders from when the project was the LBP Hub move to the new names, once."""
+    home = Path.home()
+    cfg_root = Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+    for old, new in ((cfg_root / "lbphub", CONFIG.parent), (home / "LBPHub", BACKUPS.parent)):
+        if old.is_dir() and not new.exists():
+            new.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(new))
+
+
 def main():
+    migrate_old_names()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{srv.server_address[1]}/#{TOKEN}"
-    print(f"LBP Hub aberto em {url}\nCtrl+C fecha a central (os jogos abertos continuam).", flush=True)
+    print(f"LittleBigPlanet Collection aberto em {url}\nCtrl+C fecha a central (os jogos abertos continuam).", flush=True)
     if "--no-open" not in sys.argv:
         threading.Timer(0.3, lambda: webbrowser.open(url)).start()
     try:

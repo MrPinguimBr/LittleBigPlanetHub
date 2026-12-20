@@ -15,16 +15,16 @@ jobs:
           pip install --quiet jsonschema
           curl -fsSL -o schema.json https://raw.githubusercontent.com/elripalda/RecompLauncher/main/docs/recomplauncher.schema.json
           python3 -c "import json,jsonschema; jsonschema.Draft7Validator(json.load(open('schema.json'))).validate(json.load(open('recomplauncher.json'))); print('recomplauncher.json ok')"
-          python3 -m py_compile hub/lbphub.py games/lbp1/lbp1.py
+          python3 -m py_compile hub/collection.py games/lbp1/lbp1.py
       - name: Pack
         run: |
           set -e
           V="${GITHUB_REF_NAME}"
-          N="LittleBigPlanetHub-${V}"
+          N="LittleBigPlanetCollection-${V}"
           mkdir -p "stage/$N" dist
-          cp -r recomplauncher.json lbp1.sh lbp1.cmd lbphub.sh lbphub.cmd hub games README.md "stage/$N/"
+          cp -r recomplauncher.json lbp1.sh lbp1.cmd lbpcollection.sh lbpcollection.cmd hub games README.md "stage/$N/"
           find "stage/$N" -name __pycache__ -prune -exec rm -rf {} +
-          chmod +x "stage/$N/lbp1.sh" "stage/$N/lbphub.sh" "stage/$N/games/lbp1/lbp1.py" "stage/$N/games/lbp1/setup.sh"
+          chmod +x "stage/$N/lbp1.sh" "stage/$N/lbpcollection.sh" "stage/$N/games/lbp1/lbp1.py" "stage/$N/games/lbp1/setup.sh"
           (cd stage && zip -qr "../dist/$N-Windows-x64.zip" "$N")
           tar -C stage -czf "dist/$N-Linux-x64.tar.gz" "$N"
           (cd dist && sha256sum * > SHA256SUMS.sha256)
@@ -33,5 +33,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --title "LBP Hub $GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" dist/* --title "LittleBigPlanet Collection $GITHUB_REF_NAME" \
             --notes "Baixe o zip (Windows) ou o tar.gz (Linux), ou instale pelo Recomp Launcher. Você precisa do seu próprio disco, do EBOOT descriptografado e do firmware do RPCS3."

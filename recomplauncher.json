@@ -1,7 +1,7 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "name": "LittleBigPlanet (LBP Hub)",
+  "name": "LittleBigPlanet Collection",
   "repo": "MrPinguimBr/LittleBigPlanetHub",
   "inputs": [
     {
@@ -98,7 +98,7 @@
     "0": "ok",
     "1": "O jogo não abriu. Veja o registro: o motivo está nas últimas linhas.",
     "3": "Uma das suas escolhas não serve. Abra a configuração do jogo e escolha de novo.",
-    "139": "O jogo fechou com uma falha. Mande o registro (pasta de logs) no GitHub do LittleBigPlanetHub."
+    "139": "O jogo fechou com uma falha. Mande o registro (pasta de logs) no GitHub do LittleBigPlanet Collection."
   },
   "system": {
     "windows": { "version": "10" },

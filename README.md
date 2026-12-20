@@ -1,18 +1,18 @@
-# LittleBigPlanet Hub
+# LittleBigPlanet Collection
 
 [![Recomp Launcher](https://img.shields.io/badge/Recomp%20Launcher-compat%C3%ADvel-2d5b8c)](https://recomplauncher.com)
 
-Uma central para jogar as recompilações de LittleBigPlanet 1, 2 e 3 direto no
+Uma coleção para jogar as recompilações de LittleBigPlanet 1, 2 e 3 direto no
 computador, sem precisar do emulador RPCS3. Por enquanto só o **LittleBigPlanet 1**
 está disponível; o 2 e o 3 aparecem na central como "em breve".
 
-O hub não traz nada do jogo. Você precisa do seu próprio disco (pasta JB), do
+A coleção não traz nada do jogo. Você precisa do seu próprio disco (pasta JB), do
 `EBOOT.BIN` descriptografado e do firmware do PS3 instalado no RPCS3.
 
 ## O que tem aqui
 
 ```
-lbphub.sh / .cmd     abre a central (Linux / Windows)
+lbpcollection.sh / .cmd  abre a central (Linux / Windows)
 lbp1.sh / .cmd       o programa do LittleBigPlanet: o mesmo que a central e o Recomp Launcher usam
 recomplauncher.json  como o Recomp Launcher instala, configura e abre o jogo
 hub/                 a central (Python, sem dependências)
@@ -24,7 +24,7 @@ games/lbp1/
 games/lbp2, lbp3/    em breve
 ```
 
-### Mudanças do hub no LittleBigPlanet 1
+### Mudanças da coleção no LittleBigPlanet 1
 
 - **Versão americana (BCUS98148)** além da europeia (BCES00141): mesmo EBOOT
   v02.00, e as pastas do save seguem o título do disco.
@@ -52,7 +52,7 @@ Na configuração do jogo ele pede três coisas:
    `PS3_GAME/USRDIR/EBOOT.BIN` do seu disco.
 3. **O firmware** (opcional): a pasta `dev_flash` do RPCS3, se ele não estiver no lugar de sempre.
 
-O passo de preparação baixa o LittleBigRecomp, aplica as mudanças do hub, traduz o EBOOT e compila
+O passo de preparação baixa o LittleBigRecomp, aplica as mudanças da coleção, traduz o EBOOT e compila
 (alguns minutos na primeira vez; as próximas dizem "Already built"). Tudo fica na pasta de dados do
 jogo no launcher: código e compilação, saves, configurações e cache de shaders. Resolução, FPS, VSync,
 volume e outras opções aparecem na tela do jogo no launcher.
@@ -62,7 +62,7 @@ volume e outras opções aparecem na tela do jogo no launcher.
 ```sh
 git clone https://github.com/MrPinguimBr/LittleBigPlanetHub
 cd LittleBigPlanetHub
-./lbphub.sh          # Windows: lbphub.cmd
+./lbpcollection.sh    # Windows: lbpcollection.cmd
 ```
 
 A central abre no navegador e mostra o próximo passo:
@@ -108,7 +108,7 @@ não existe jeito de rodar um comando qualquer por ela.
 ## Créditos
 
 - [LittleBigRecomp](https://github.com/meandmydawgcoco-collab/LittleBigRecomp), a recompilação
-  estática do LittleBigPlanet. O hub não copia o projeto: o `setup.sh` baixa do repositório original
+  estática do LittleBigPlanet. A coleção não copia o projeto: o `setup.sh` baixa do repositório original
   e aplica os patches daqui.
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp) (MIT), o runtime, na versão do
   [fork que o LittleBigRecomp usa](https://github.com/meandmydawgcoco-collab/ps3recomp).

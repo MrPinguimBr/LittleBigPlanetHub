@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LBP Hub</title>
+<title>LittleBigPlanet Collection</title>
 <style>
 :root{
   --kraft:#d9c39b; --kraft-dark:#c4aa7c; --paper:#f4ebd9; --paper-2:#ece0c8;
@@ -129,7 +129,7 @@ pre{margin:0;min-height:3em;max-height:260px;overflow:auto;white-space:pre-wrap;
         <circle cx="9" cy="10" r="1.6" fill="#a8432c"/><circle cx="14" cy="10" r="1.6" fill="#f2c744"/>
         <path d="M11 22l4-4 4 4 4-4" fill="none" stroke="#2d5b8c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>
-      LBP Hub
+      LittleBigPlanet Collection
     </div>
     <nav class="shelf" id="library" aria-label="Jogos"></nav>
     <p class="foot">Roda só neste computador. Você usa o seu próprio disco e o firmware do RPCS3.</p>
@@ -199,8 +199,8 @@ function stepsFor(g) {
   const busy = g.job && g.job.running;
   return [
     {done: g.installed, title: "Instalar o projeto",
-     what: g.installed ? (g.hub_patches ? `Em ${g.dir}, com as mudanças do hub.` : `Em ${g.dir}, mas sem as mudanças do hub: instale numa pasta nova.`)
-                       : "Baixa o LittleBigRecomp e aplica as mudanças do hub. Já tem uma instalação? Escreva a pasta dela.",
+     what: g.installed ? (g.hub_patches ? `Em ${g.dir}, com as mudanças da coleção.` : `Em ${g.dir}, mas sem as mudanças da coleção: instale numa pasta nova.`)
+                       : "Baixa o LittleBigRecomp e aplica as mudanças da coleção. Já tem uma instalação? Escreva a pasta dela.",
      extra: h("div", {class: "field"}, dirIn,
        h("button", {class: "btn small", onclick: () => action("set_dir", {dir: dirIn.value})}, "Usar esta pasta"),
        !g.installed ? h("button", {class: "btn small", disabled: busy, onclick: () => action("setup")}, "Instalar") : null)},
@@ -226,7 +226,7 @@ function render() {
   const main = $("#main");
   if (!g || g.status !== "disponivel") {
     main.replaceChildren(h("div", {class: "soon"}, h("div", {}, h("h1", {}, g ? g.name : ""),
-      h("p", {}, "Ainda não tem um port dele no hub. Quando tiver, ele aparece aqui pronto para configurar."))));
+      h("p", {}, "Ainda não tem um port dele na coleção. Quando tiver, ele aparece aqui pronto para configurar."))));
     return;
   }
   const busy = g.job && g.job.running;
@@ -285,7 +285,7 @@ function render() {
       h("button", {class: "btn small", disabled: g.playing || !g.shader_cache,
         onclick: () => action("clear_cache", {}, "Limpar o cache de shaders? Ele é refeito enquanto você joga.")}, "Limpar o cache")),
     h("div", {class: "note"}, h("h2", {}, "Recomp Launcher"),
-      h("p", {}, "Este hub também funciona como um jogo do Recomp Launcher: ele instala pelo release do GitHub, pede o disco, o EBOOT e o firmware, compila e joga, com os saves e as configurações na tela dele.")));
+      h("p", {}, "A coleção também funciona no Recomp Launcher: ele instala pelo release do GitHub, pede o disco, o EBOOT e o firmware, compila e joga, com os saves e as configurações na tela dele.")));
 
   const which = g.job && (g.job.running || !g.playing) ? g.job.log : g.play_log || (g.job && g.job.log);
   let status = "Nada rodou ainda.";
@@ -326,7 +326,7 @@ async function refresh() {
     if (sig !== lastSig && !typing) { lastSig = sig; render(); }
   } catch (e) {
     $("#main").replaceChildren(h("div", {class: "soon"}, h("div", {}, h("h1", {}, "A central fechou"),
-      h("p", {}, "Abra de novo com lbphub.sh (Linux) ou lbphub.cmd (Windows)."))));
+      h("p", {}, "Abra de novo com lbpcollection.sh (Linux) ou lbpcollection.cmd (Windows)."))));
   }
 }
 

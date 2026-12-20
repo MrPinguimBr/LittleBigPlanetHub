@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LittleBigPlanet (LittleBigRecomp) for the LBP Hub and for RecompLauncher, on Linux and Windows.
+"""LittleBigPlanet (LittleBigRecomp) for the LittleBigPlanet Collection and for RecompLauncher, on Linux and Windows.
 
 One program does everything, so the hub, RecompLauncher and the terminal run the same steps:
 
@@ -33,7 +33,7 @@ GAME = json.loads((HERE / "game.json").read_text(encoding="utf-8"))
 WINDOWS = os.name == "nt"
 EXE = "LittleBigRecomp.exe" if WINDOWS else "LittleBigRecomp"
 BUILD_VERSION = 1           # bump when what a build makes changes without the patches changing
-GIT_ID = ["-c", "user.name=LBP Hub", "-c", "user.email=lbphub@localhost", "-c", "core.autocrlf=false"]
+GIT_ID = ["-c", "user.name=LittleBigPlanet Collection", "-c", "user.email=lbpcollection@localhost", "-c", "core.autocrlf=false"]
 
 
 class Wrong(Exception):
@@ -238,7 +238,7 @@ def setup(dest, on_progress=None):
     if run(["git", "-C", dest, "submodule", "update", "--init", "--filter=blob:none", "ps3recomp"], check=False):
         run(["git", "-C", dest, "submodule", "update", "--init", "ps3recomp"])
     apply_patches(dest)
-    step(0.1, "Mudanças do hub aplicadas")
+    step(0.1, "Mudanças da coleção aplicadas")
 
 
 def apply_patches(src):
@@ -287,7 +287,7 @@ def build(src, data=None, on_progress=None):
     if miss:
         if WINDOWS:
             raise Failed("Faltam ferramentas para compilar: " + ", ".join(miss) +
-                         ". Instale-as (veja o README do LittleBigPlanetHub) e tente de novo.")
+                         ". Instale-as (veja o README do LittleBigPlanet Collection) e tente de novo.")
         raise Failed("Faltam ferramentas para compilar: " + ", ".join(miss) + ". No CachyOS/Arch: sudo pacman -S "
                      "--needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat "
                      "glslang freetype2 fontconfig")
@@ -430,7 +430,7 @@ def prepare(game, eboot, firmware, data):
             shutil.rmtree(src)
         setup(src)
     elif applied_patches(src) != patches_id():
-        progress(0.08, "Atualizando as mudanças do hub")
+        progress(0.08, "Atualizando as mudanças da coleção")
         apply_patches(src)
     make_link(src / "disc", root)       # the build checks disc/PS3_GAME too
     dst = src / "game" / "EBOOT.elf"
