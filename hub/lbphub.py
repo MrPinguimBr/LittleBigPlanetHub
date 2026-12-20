@@ -10,12 +10,12 @@ no way to run an arbitrary command through it.
     python3 hub/lbphub.py            # opens the panel
     python3 hub/lbphub.py --no-open  # prints the address instead
 """
+import importlib.util
 import json
 import os
 import secrets
 import shutil
 import signal
-import struct
 import subprocess
 import sys
 import tarfile
@@ -34,6 +34,19 @@ STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
 BACKUPS = Path.home() / "LBPHub" / "backups"
 SHADER_CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "littlebigrecomp" / "spirv"
 TOKEN = secrets.token_urlsafe(24)
+WINDOWS = os.name == "nt"
+
+
+def load_game_module(gid):
+    """games/<id>/<id>.py: the game's own program (setup, build, play), shared with RecompLauncher."""
+    f = GAMES / gid / f"{gid}.py"
+    spec = importlib.util.spec_from_file_location(f"game_{gid}", f)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+LBP1 = load_game_module("lbp1")
 
 LOCK = threading.Lock()
 JOBS = {}      # game id -> {"name", "proc", "log", "started", "rc"}
@@ -87,31 +100,51 @@ class ApiError(Exception):
 
 # --------------------------------------------------------------- helpers ---
 
-def read_sfo(path):
-    """PARAM.SFO -> {key: value} (strings and integers)."""
-    data = Path(path).read_bytes()
-    if data[:4] != b"\0PSF":
-        return {}
-    key_tab, data_tab, count = struct.unpack_from("<III", data, 8)
-    out = {}
-    for i in range(count):
-        koff, fmt, length, _maxlen, doff = struct.unpack_from("<HHIII", data, 20 + i * 16)
-        kend = data.index(b"\0", key_tab + koff)
-        key = data[key_tab + koff:kend].decode("ascii", "replace")
-        raw = data[data_tab + doff:data_tab + doff + length]
-        out[key] = struct.unpack("<I", raw[:4])[0] if fmt == 0x0404 else raw.rstrip(b"\0").decode("utf-8", "replace")
-    return out
+read_sfo = LBP1.read_sfo
 
 
-def find_firmware():
-    env = os.environ.get("PS3_DEV_FLASH")
-    cands = [Path(env)] if env else []
-    xdg = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    cands += [xdg / "rpcs3" / "dev_flash",
-              Path.home() / ".var/app/net.rpcs3.RPCS3/config/rpcs3/dev_flash"]
-    for d in cands:
-        if (d / "sys" / "external").is_dir():
-            return str(d)
+def firmware_of(gid):
+    picked = load_config().get("games", {}).get(gid, {}).get("firmware")
+    return LBP1.find_firmware(picked)
+
+
+def open_folder(path):
+    if WINDOWS:
+        os.startfile(str(path))  # noqa: S606 - a folder the hub made or the player chose
+    else:
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.Popen([opener, str(path)], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stop_process(proc):
+    if proc.poll() is not None:
+        return
+    if WINDOWS:
+        try:
+            proc.send_signal(signal.CTRL_BREAK_EVENT)
+        except (OSError, ValueError):
+            proc.terminate()
+    else:
+        os.killpg(proc.pid, signal.SIGINT)
+
+
+def last_progress(log):
+    """The newest 'progress <0-1> <text>' line a job printed."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if line.startswith("progress "):
+            parts = line.split(" ", 2)
+            try:
+                return {"value": float(parts[1]), "text": parts[2] if len(parts) > 2 else ""}
+            except ValueError:
+                return None
     return None
 
 
@@ -154,8 +187,10 @@ def start_logged(cmd, cwd, logname, env=None):
     fh = open(log, "wb")
     fh.write(("$ " + " ".join(str(c) for c in cmd) + "\n").encode())
     fh.flush()
+    kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
+    env = dict(env or os.environ, PYTHONUNBUFFERED="1")
     proc = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd), stdout=fh, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+                            stdin=subprocess.DEVNULL, env=env, **kw)
     fh.close()
     return proc, log
 
@@ -173,7 +208,7 @@ def status(g):
     installed = bool(d and (d / "CMakeLists.txt").is_file() and (d / "ps3recomp" / "runtime").is_dir())
     s["installed"] = installed
     s["hub_patches"] = bool(installed and (d / "src" / "port" / "lbp_posix.h").is_file())
-    exe = d / "build" / "LittleBigRecomp" if d else None
+    exe = d / "build" / LBP1.EXE if d else None
     s["built"] = bool(exe and exe.is_file())
     s["built_at"] = exe.stat().st_mtime if s["built"] else None
     sfo = disc_sfo(d) if installed else None
@@ -188,7 +223,9 @@ def status(g):
                      "path": os.path.realpath(d / "disc") if (d / "disc").exists() else str(sfo.parent.parent)}
     eboot = d / "game" / "EBOOT.elf" if d else None
     s["eboot"] = bool(eboot and eboot.is_file())
-    s["firmware"] = find_firmware()
+    s["firmware"] = firmware_of(gid)
+    s["firmware_picked"] = load_config().get("games", {}).get(gid, {}).get("firmware", "")
+    s["platform"] = "windows" if WINDOWS else ("mac" if sys.platform == "darwin" else "linux")
     s["save"] = None
     if title:
         sd, out = save_paths(d, title)
@@ -202,7 +239,7 @@ def status(g):
     s["playing"] = running(gid)
     j = JOBS.get(gid)
     s["job"] = {"name": j["name"], "running": j["proc"].poll() is None, "rc": j["proc"].poll(),
-                "log": j["log"].name} if j else None
+                "log": j["log"].name, "progress": last_progress(j["log"])} if j else None
     p = PLAYING.get(gid)
     s["play_log"] = p["log"].name if p else None
     # The one thing to do next.
@@ -252,14 +289,14 @@ def act(gid, action, args):
         if action == "setup":
             if d.exists():
                 raise ApiError(f"{d} já existe. Para usar uma instalação que já está aí, só defina a pasta.")
-            proc, log = start_logged(["bash", g["_folder"] / "setup.sh", d], ROOT, f"{gid}-setup.log")
+            proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "setup", d], ROOT, f"{gid}-setup.log")
             JOBS[gid] = {"name": "setup", "proc": proc, "log": log, "started": time.time()}
             return "Instalando…"
 
         if action == "build":
             if running(gid):
                 raise ApiError("Feche o jogo antes de compilar.")
-            proc, log = start_logged(["bash", "tools/build-linux.sh"], d, f"{gid}-build.log")
+            proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "build", d], d, f"{gid}-build.log")
             JOBS[gid] = {"name": "build", "proc": proc, "log": log, "started": time.time()}
             return "Compilando…"
 
@@ -268,47 +305,61 @@ def act(gid, action, args):
                 raise ApiError("O jogo já está aberto.")
             if job_running(gid):
                 raise ApiError("Espere a tarefa atual terminar.")
-            if not (d / "build" / "LittleBigRecomp").is_file():
+            if not (d / "build" / LBP1.EXE).is_file():
                 raise ApiError("Compile o jogo primeiro.")
-            proc, log = start_logged(["./run.sh"], d, f"{gid}-play.log")
+            if not firmware_of(gid):
+                raise ApiError("Não achei o firmware do PS3. Instale-o no RPCS3 ou escolha a pasta dev_flash.")
+            cmd = [sys.executable, g["_folder"] / "lbp1.py", "play", d]
+            picked = load_config().get("games", {}).get(gid, {}).get("firmware")
+            if picked:
+                cmd.append(f"--firmware={picked}")
+            proc, log = start_logged(cmd, d, f"{gid}-play.log")
             PLAYING[gid] = {"proc": proc, "log": log, "started": time.time()}
             return "Abrindo o jogo…"
 
         if action == "stop":
             for table in (PLAYING, JOBS):
                 e = table.get(gid)
-                if e and e["proc"].poll() is None:
-                    os.killpg(e["proc"].pid, signal.SIGINT)
+                if e:
+                    stop_process(e["proc"])
             return "Pedido para fechar enviado."
 
+        if action == "set_firmware":
+            path = str(args.get("path", "")).strip()
+            cfg = load_config()
+            entry = cfg.setdefault("games", {}).setdefault(gid, {})
+            if not path:
+                entry.pop("firmware", None)
+                save_config(cfg)
+                return "Firmware: procurando no lugar de sempre do RPCS3."
+            p = Path(os.path.expanduser(path))
+            if not LBP1.find_firmware(p):
+                raise ApiError("Não achei o firmware nessa pasta. Escolha a dev_flash do RPCS3 (ou a pasta do RPCS3).")
+            entry["firmware"] = str(p)
+            save_config(cfg)
+            return "Firmware definido."
+
         if action == "link_disc":
-            src = Path(os.path.expanduser(str(args.get("path", "")).strip()))
-            if (src / "PS3_GAME" / "PARAM.SFO").is_file():
-                pass
-            elif src.name == "PS3_GAME" and (src / "PARAM.SFO").is_file():
-                src = src.parent
-            else:
-                raise ApiError("Não achei PS3_GAME/PARAM.SFO nessa pasta. Aponte para a pasta do jogo que contém PS3_GAME.")
-            title = read_sfo(src / "PS3_GAME" / "PARAM.SFO").get("TITLE_ID")
-            if title not in g.get("title_ids", {}):
-                raise ApiError(f"Esse disco é {title}; o hub suporta {', '.join(g['title_ids'])}.")
-            link = d / "disc"
-            if link.is_symlink():
-                link.unlink()
-            elif link.exists():
-                raise ApiError(f"{link} é uma pasta de verdade, não um atalho; mova-a antes.")
-            link.symlink_to(src.resolve())
+            try:
+                root, title = LBP1.check_copy(os.path.expanduser(str(args.get("path", "")).strip()))
+                LBP1.make_link(d / "disc", root)
+                # hdd/PS3_GAME may still point at the old disc: link it again through disc/
+                if LBP1.is_link(d / "hdd" / "PS3_GAME") or not (d / "hdd" / "PS3_GAME").exists():
+                    LBP1.make_link(d / "hdd" / "PS3_GAME", root / "PS3_GAME")
+            except LBP1.Wrong as e:
+                raise ApiError(e.args[1]) from None
+            except LBP1.Failed as e:
+                raise ApiError(str(e)) from None
             return f"Disco {title} ligado."
 
         if action == "set_eboot":
             src = Path(os.path.expanduser(str(args.get("path", "")).strip()))
             if not src.is_file():
                 raise ApiError("Arquivo não encontrado.")
-            magic = src.open("rb").read(4)
-            if magic.startswith(b"SCE"):
-                raise ApiError("Esse EBOOT ainda está criptografado. No RPCS3: Utilities > Decrypt PS3 Binaries, e escolha o arquivo gerado (.elf).")
-            if magic != b"\x7fELF":
-                raise ApiError("Isso não parece um EBOOT descriptografado (ELF).")
+            try:
+                LBP1.check_eboot(src)
+            except LBP1.Wrong as e:
+                raise ApiError(e.args[1]) from None
             dst = d / "game" / "EBOOT.elf"
             dst.parent.mkdir(parents=True, exist_ok=True)
             if dst.exists():
@@ -338,8 +389,7 @@ def act(gid, action, args):
         if action == "open_dir":
             target = BACKUPS / gid if args.get("what") == "backups" else d
             target.mkdir(parents=True, exist_ok=True)
-            subprocess.Popen(["xdg-open", str(target)], start_new_session=True,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            open_folder(target)
             return "Abrindo a pasta."
 
     raise ApiError("Ação desconhecida.")

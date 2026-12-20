@@ -1,0 +1,37 @@
+# A tag v* makes the release RecompLauncher installs from: one file per system, recomplauncher.json on top.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - name: Check the manifest
+        run: |
+          pip install --quiet jsonschema
+          curl -fsSL -o schema.json https://raw.githubusercontent.com/elripalda/RecompLauncher/main/docs/recomplauncher.schema.json
+          python3 -c "import json,jsonschema; jsonschema.Draft7Validator(json.load(open('schema.json'))).validate(json.load(open('recomplauncher.json'))); print('recomplauncher.json ok')"
+          python3 -m py_compile hub/lbphub.py games/lbp1/lbp1.py
+      - name: Pack
+        run: |
+          set -e
+          V="${GITHUB_REF_NAME}"
+          N="LittleBigPlanetHub-${V}"
+          mkdir -p "stage/$N" dist
+          cp -r recomplauncher.json lbp1.sh lbp1.cmd lbphub.sh lbphub.cmd hub games README.md "stage/$N/"
+          find "stage/$N" -name __pycache__ -prune -exec rm -rf {} +
+          chmod +x "stage/$N/lbp1.sh" "stage/$N/lbphub.sh" "stage/$N/games/lbp1/lbp1.py" "stage/$N/games/lbp1/setup.sh"
+          (cd stage && zip -qr "../dist/$N-Windows-x64.zip" "$N")
+          tar -C stage -czf "dist/$N-Linux-x64.tar.gz" "$N"
+          (cd dist && sha256sum * > SHA256SUMS.sha256)
+          ls -l dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "LBP Hub $GITHUB_REF_NAME" \
+            --notes "Baixe o zip (Windows) ou o tar.gz (Linux), ou instale pelo Recomp Launcher. Você precisa do seu próprio disco, do EBOOT descriptografado e do firmware do RPCS3."

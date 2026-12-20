@@ -1,5 +1,7 @@
 # LittleBigPlanet Hub
 
+[![Recomp Launcher](https://img.shields.io/badge/Recomp%20Launcher-compat%C3%ADvel-2d5b8c)](https://recomplauncher.com)
+
 Uma central para jogar as recompilações de LittleBigPlanet 1, 2 e 3 direto no
 computador, sem precisar do emulador RPCS3. Por enquanto só o **LittleBigPlanet 1**
 está disponível; o 2 e o 3 aparecem na central como "em breve".
@@ -10,9 +12,12 @@ O hub não traz nada do jogo. Você precisa do seu próprio disco (pasta JB), do
 ## O que tem aqui
 
 ```
+lbphub.sh / .cmd     abre a central (Linux / Windows)
+lbp1.sh / .cmd       o programa do LittleBigPlanet: o mesmo que a central e o Recomp Launcher usam
+recomplauncher.json  como o Recomp Launcher instala, configura e abre o jogo
 hub/                 a central (Python, sem dependências)
 games/lbp1/
-  setup.sh           instala o LittleBigRecomp com as mudanças deste hub
+  lbp1.py            instalar, compilar, jogar e o passo de preparação do Recomp Launcher
   game.json          commits fixados, regiões suportadas
   patches/lbr/       mudanças no jogo (LittleBigRecomp)
   patches/ps3recomp/ mudanças no runtime (ps3recomp)
@@ -37,10 +42,27 @@ games/lbp2, lbp3/    em breve
 
 ## Usando
 
+### Pelo Recomp Launcher
+
+Adicione este repositório no [Recomp Launcher](https://recomplauncher.com) (`MrPinguimBr/LittleBigPlanetHub`).
+Na configuração do jogo ele pede três coisas:
+
+1. **A pasta do jogo**, a que contém `PS3_GAME` (BCUS98148 ou BCES00141).
+2. **O `EBOOT.elf` descriptografado**: no RPCS3, *Utilities > Decrypt PS3 Binaries* com o
+   `PS3_GAME/USRDIR/EBOOT.BIN` do seu disco.
+3. **O firmware** (opcional): a pasta `dev_flash` do RPCS3, se ele não estiver no lugar de sempre.
+
+O passo de preparação baixa o LittleBigRecomp, aplica as mudanças do hub, traduz o EBOOT e compila
+(alguns minutos na primeira vez; as próximas dizem "Already built"). Tudo fica na pasta de dados do
+jogo no launcher: código e compilação, saves, configurações e cache de shaders. Resolução, FPS, VSync,
+volume e outras opções aparecem na tela do jogo no launcher.
+
+### Pela central
+
 ```sh
 git clone https://github.com/MrPinguimBr/LittleBigPlanetHub
 cd LittleBigPlanetHub
-./lbphub.sh
+./lbphub.sh          # Windows: lbphub.cmd
 ```
 
 A central abre no navegador e mostra o próximo passo:
@@ -55,13 +77,25 @@ A central abre no navegador e mostra o próximo passo:
 Na central também dá para fazer backup e restaurar saves (nada é apagado: o save atual
 vira um backup antes) e limpar o cache de shaders.
 
-Dependências para compilar (CachyOS/Arch):
+### O que precisa estar instalado para compilar
+
+**Linux (CachyOS/Arch):**
 
 ```sh
-sudo pacman -S --needed clang cmake ninja python vulkan-headers vulkan-icd-loader sdl2 freetype2 fontconfig glslang
+sudo pacman -S --needed git python clang cmake ninja pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang freetype2 fontconfig
 ```
 
-Sem a central, dá para fazer tudo no terminal com `games/lbp1/setup.sh`, `tools/build-linux.sh` e `./run.sh`.
+**Windows 10/11:** [Git](https://git-scm.com), [Python 3.10+](https://www.python.org/downloads/),
+[Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/downloads/) com o workload de C++,
+[LLVM](https://releases.llvm.org) (clang-cl), CMake e Ninja. É o mesmo que o projeto original pede.
+A central e o `lbp1.cmd` usam as ferramentas do próprio projeto (`tools\relift.py` e `tools\build.bat`)
+e ligam o disco por uma *junction*, que não precisa de administrador.
+
+Sem a central, dá para fazer tudo no terminal: `lbp1.sh setup <pasta>`, `lbp1.sh build <pasta>` e
+`lbp1.sh play <pasta>` (no Windows, `lbp1.cmd`).
+
+> O caminho do Windows foi escrito seguindo as ferramentas do projeto original, mas ainda não foi
+> testado numa máquina Windows. Se algo falhar, abra uma issue com o registro.
 
 ### Segurança
 

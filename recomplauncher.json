@@ -1,0 +1,107 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "LittleBigPlanet (LBP Hub)",
+  "repo": "MrPinguimBr/LittleBigPlanetHub",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "LittleBigPlanet: a pasta do jogo (BCUS98148 ou BCES00141)",
+      "help": "A pasta que contém PS3_GAME, do seu próprio disco. Uma .iso precisa ser extraída antes.",
+      "role": "game",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "PS3_GAME/PARAM.SFO", "ids": ["BCUS98148", "BCES00141"] }
+    },
+    {
+      "id": "eboot",
+      "label": "EBOOT.elf descriptografado",
+      "help": "No RPCS3: Utilities > Decrypt PS3 Binaries, escolhendo PS3_GAME/USRDIR/EBOOT.BIN do seu disco.",
+      "role": "other",
+      "formats": [{ "type": "file", "extensions": ["elf"] }]
+    },
+    {
+      "id": "firmware",
+      "label": "Firmware do PS3 (a pasta dev_flash do RPCS3)",
+      "help": "Só se o RPCS3 não estiver no lugar de sempre. Instale o firmware nele em File > Install Firmware.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "folder" }]
+    }
+  ],
+  "prepare": {
+    "program": ["lbp1.cmd", "lbp1.sh"],
+    "args": ["prepare", "--game={input:game}", "--eboot={input:eboot}", "--firmware={input:firmware}", "--data={data}"],
+    "label": "Traduzindo e compilando o jogo a partir da sua cópia",
+    "done": ["{data}/build.json"]
+  },
+  "start": {
+    "program": ["lbp1.cmd", "lbp1.sh"],
+    "args": ["start", "--game={input:game}", "--firmware={input:firmware}", "--data={data}"]
+  },
+  "saves": [
+    "{data}/hdd/home/00000001/savedata",
+    "{data}/hdd/game/BCUS98148/USRDIR/output",
+    "{data}/hdd/game/BCES00141/USRDIR/output",
+    "{data}/settings.ini"
+  ],
+  "config": [
+    { "id": "main", "format": "ini", "file": [{ "path": "{data}/settings.ini" }] }
+  ],
+  "settings": [
+    { "id": "fullscreen", "label": "Tela cheia", "group": "Imagem", "defaults": { "fullscreen": "1" },
+      "choices": [ { "label": "Sim", "set": { "fullscreen": "1" } }, { "label": "Não", "set": { "fullscreen": "0" } } ] },
+    { "id": "resolution", "label": "Resolução", "help": "Em % dos 1280x720 do PS3: 150 é 1080p, 300 é 4K.",
+      "group": "Imagem", "defaults": { "resolution": "150" },
+      "choices": [
+        { "label": "720p (100%)", "set": { "resolution": "100" } },
+        { "label": "1080p (150%)", "set": { "resolution": "150" } },
+        { "label": "1440p (200%)", "set": { "resolution": "200" } },
+        { "label": "4K (300%)", "set": { "resolution": "300" } } ] },
+    { "id": "fps_limit", "label": "Limite de FPS", "help": "O jogo foi feito para 30.", "group": "Imagem",
+      "defaults": { "fps_limit": "30" },
+      "choices": [
+        { "label": "30 (como no PS3)", "set": { "fps_limit": "30" } },
+        { "label": "60", "set": { "fps_limit": "60" } },
+        { "label": "Sem limite", "set": { "fps_limit": "0" } } ] },
+    { "id": "vsync", "label": "VSync", "group": "Imagem", "defaults": { "vsync": "1" },
+      "choices": [ { "label": "Ligado", "set": { "vsync": "1" } }, { "label": "Desligado", "set": { "vsync": "0" } } ] },
+    { "id": "texture_filter", "label": "Filtro de texturas", "group": "Imagem", "advanced": true,
+      "defaults": { "texture_filter": "16" },
+      "choices": [
+        { "label": "Como no PS3", "set": { "texture_filter": "0" } },
+        { "label": "4x", "set": { "texture_filter": "4" } },
+        { "label": "16x", "set": { "texture_filter": "16" } } ] },
+    { "id": "show_fps", "label": "Contador de FPS", "group": "Imagem", "advanced": true,
+      "defaults": { "show_fps": "0" },
+      "choices": [
+        { "label": "Desligado", "set": { "show_fps": "0" } },
+        { "label": "FPS", "set": { "show_fps": "1" } },
+        { "label": "FPS e tempos", "set": { "show_fps": "2" } } ] },
+    { "id": "volume", "label": "Volume", "group": "Som", "defaults": { "volume": "100" },
+      "slider": { "key": "volume", "min": 0, "max": 100, "step": 5, "format": "%d" } },
+    { "id": "skip_films", "label": "Pular os vídeos", "group": "Jogo", "defaults": { "skip_films": "0" },
+      "choices": [ { "label": "Não", "set": { "skip_films": "0" } }, { "label": "Sim", "set": { "skip_films": "1" } } ] },
+    { "id": "pause_in_background", "label": "Pausar fora de foco", "group": "Jogo", "advanced": true,
+      "defaults": { "pause_in_background": "0" },
+      "choices": [ { "label": "Não", "set": { "pause_in_background": "0" } }, { "label": "Sim", "set": { "pause_in_background": "1" } } ] }
+  ],
+  "folders": {
+    "logs": [{ "path": "{data}/logs" }],
+    "saves": [{ "path": "{data}/hdd/home/00000001/savedata" }],
+    "data": [{ "path": "{data}" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Abrir a pasta dos saves", "open": "saves" },
+    { "id": "cache", "label": "Limpar o cache de shaders", "help": "Ele é refeito enquanto você joga.", "clear": "data/cache" }
+  ],
+  "exit_codes": {
+    "0": "ok",
+    "1": "O jogo não abriu. Veja o registro: o motivo está nas últimas linhas.",
+    "3": "Uma das suas escolhas não serve. Abra a configuração do jogo e escolha de novo.",
+    "139": "O jogo fechou com uma falha. Mande o registro (pasta de logs) no GitHub do LittleBigPlanetHub."
+  },
+  "system": {
+    "windows": { "version": "10" },
+    "linux": { "glibc": "2.35" }
+  }
+}
