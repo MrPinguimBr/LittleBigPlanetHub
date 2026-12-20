@@ -223,6 +223,30 @@ def status(g):
                      "path": os.path.realpath(d / "disc") if (d / "disc").exists() else str(sfo.parent.parent)}
     eboot = d / "game" / "EBOOT.elf" if d else None
     s["eboot"] = bool(eboot and eboot.is_file())
+    s["eboot_auto"] = False
+    if installed and not s["eboot"] and sfo:
+        # RPCS3's Decrypt PS3 Binaries leaves EBOOT.elf beside the disc's EBOOT.BIN: take it from there
+        found = LBP1.decrypted_beside(LBP1.game_root(sfo.parent.parent))
+        if found:
+            try:
+                eboot.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(found, eboot)
+                s["eboot"] = s["eboot_auto"] = True
+            except OSError:
+                pass
+    cmd, how = LBP1.find_rpcs3()
+    s["rpcs3"] = how
+    lv = d / "levels" if installed else None
+    s["levels"] = None
+    if lv:
+        lst = lv / "list.tsv"
+        count = 0
+        if lst.is_file():
+            with lst.open("rb") as f:
+                count = sum(1 for _ in f)
+        files = lv / "files"
+        s["levels"] = {"list": lst.is_file(), "count": count, "partial": (lv / "levels.db").exists(),
+                       "downloaded": sum(1 for _ in files.iterdir()) if files.is_dir() else 0}
     s["firmware"] = firmware_of(gid)
     s["firmware_picked"] = load_config().get("games", {}).get(gid, {}).get("firmware", "")
     s["platform"] = "windows" if WINDOWS else ("mac" if sys.platform == "darwin" else "linux")
@@ -283,7 +307,7 @@ def act(gid, action, args):
             return "Pasta definida."
 
         d = need_dir(g)
-        if action in ("setup", "build") and job_running(gid):
+        if action in ("setup", "build", "levels", "install_rpcs3") and job_running(gid):
             raise ApiError("Já tem uma tarefa rodando para esse jogo.")
 
         if action == "setup":
@@ -299,6 +323,30 @@ def act(gid, action, args):
             proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "build", d], d, f"{gid}-build.log")
             JOBS[gid] = {"name": "build", "proc": proc, "log": log, "started": time.time()}
             return "Compilando…"
+
+        if action == "levels":
+            if running(gid):
+                raise ApiError("Feche o jogo antes de montar a lista de níveis.")
+            proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "levels", d], d, f"{gid}-levels.log")
+            JOBS[gid] = {"name": "levels", "proc": proc, "log": log, "started": time.time()}
+            return "Montando a lista de níveis da comunidade…"
+
+        if action == "install_rpcs3":
+            if WINDOWS:
+                import webbrowser
+                webbrowser.open(LBP1.RPCS3_DOWNLOAD_PAGE)
+                return "Abri a página de download do RPCS3: extraia o .7z numa pasta chamada rpcs3."
+            proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "get-rpcs3"], ROOT, f"{gid}-rpcs3.log")
+            JOBS[gid] = {"name": "rpcs3", "proc": proc, "log": log, "started": time.time()}
+            return "Baixando o RPCS3 oficial…"
+
+        if action == "open_rpcs3":
+            cmd, _how = LBP1.find_rpcs3()
+            if not cmd:
+                raise ApiError("O RPCS3 não está instalado. Use \"Instalar o RPCS3\" primeiro.")
+            kw = {"creationflags": subprocess.DETACHED_PROCESS} if WINDOWS else {"start_new_session": True}
+            subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+            return "Abrindo o RPCS3."
 
         if action == "play":
             if running(gid):

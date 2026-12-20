@@ -37,6 +37,11 @@ games/lbp2, lbp3/    em breve
 - **Sem crash ao sair** (o driver de vídeo não é mais derrubado com a renderização ainda rodando).
 - **Cache de shaders em disco** (`~/.cache/littlebigrecomp/spirv`): o pior quadro caiu
   de ~85 ms para ~23 ms da segunda vez em diante.
+- **Níveis da comunidade no Linux**: a aba *Levels* do menu F1 baixa do archive.org (o arquivo
+  de preservação dos servidores do jogo) os níveis que os jogadores publicaram até o começo de 2009,
+  um por um, e o jogo reabre direto no nível escolhido, no lugar de First Steps, com uma cópia do save.
+  A lista é montada uma vez pela central ("Montar a lista de níveis") ou marcando a opção no Recomp
+  Launcher (15 a 30 minutos).
 - **Caçador de clarões**: `PS3RECOMP_VK_DUMP=pasta/f%05u.ppm PS3RECOMP_VK_DUMP_EVERY=1`
   mede cada quadro e grava só os que clareiam de repente (e o anterior).
 
@@ -48,8 +53,9 @@ Adicione este repositório no [Recomp Launcher](https://recomplauncher.com) (`Mr
 Na configuração do jogo ele pede três coisas:
 
 1. **A pasta do jogo**, a que contém `PS3_GAME` (BCUS98148 ou BCES00141).
-2. **O `EBOOT.elf` descriptografado**: no RPCS3, *Utilities > Decrypt PS3 Binaries* com o
-   `PS3_GAME/USRDIR/EBOOT.BIN` do seu disco.
+2. **O `EBOOT.elf` descriptografado** (opcional): no RPCS3, *Utilities > Decrypt PS3 Binaries* com o
+   `PS3_GAME/USRDIR/EBOOT.BIN` do seu disco. O RPCS3 deixa o `.elf` ao lado do `EBOOT.BIN`; se ele
+   estiver lá, a coleção acha sozinha.
 3. **O firmware** (opcional): a pasta `dev_flash` do RPCS3, se ele não estiver no lugar de sempre.
 
 O passo de preparação baixa o LittleBigRecomp, aplica as mudanças da coleção, traduz o EBOOT e compila
@@ -70,7 +76,8 @@ A central abre no navegador e mostra o próximo passo:
 1. **Instalar**: baixa o LittleBigRecomp e o ps3recomp nos commits fixados e aplica os patches
    (padrão: `~/recomps/LittleBigRecomp`). Já tem uma instalação? Só coloque a pasta e clique em "Usar pasta".
 2. **Ligar disco**: a pasta do jogo que contém `PS3_GAME`.
-3. **Copiar EBOOT**: o `.elf` gerado pelo RPCS3 em *Utilities > Decrypt PS3 Binaries*.
+3. **EBOOT**: a central instala ou abre o RPCS3 oficial; você faz *Utilities > Decrypt PS3 Binaries*
+   nele e a central acha o `.elf` sozinha. A coleção nunca descriptografa nada por conta própria.
 4. **Compilar**: na primeira vez leva alguns minutos.
 5. **Jogar**. Dentro do jogo, **F1** abre o menu de configurações.
 

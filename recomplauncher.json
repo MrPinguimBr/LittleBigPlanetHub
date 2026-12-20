@@ -15,8 +15,9 @@
     {
       "id": "eboot",
       "label": "EBOOT.elf descriptografado",
-      "help": "No RPCS3: Utilities > Decrypt PS3 Binaries, escolhendo PS3_GAME/USRDIR/EBOOT.BIN do seu disco.",
+      "help": "No RPCS3: Utilities > Decrypt PS3 Binaries, escolhendo PS3_GAME/USRDIR/EBOOT.BIN do seu disco. Se o .elf ficou ao lado do EBOOT.BIN, pode deixar vazio: ele é achado sozinho.",
       "role": "other",
+      "optional": true,
       "formats": [{ "type": "file", "extensions": ["elf"] }]
     },
     {
@@ -32,7 +33,17 @@
     "program": ["lbp1.cmd", "lbp1.sh"],
     "args": ["prepare", "--game={input:game}", "--eboot={input:eboot}", "--firmware={input:firmware}", "--data={data}"],
     "label": "Traduzindo e compilando o jogo a partir da sua cópia",
-    "done": ["{data}/build.json"]
+    "done": ["{data}/build.json"],
+    "options": [
+      {
+        "id": "community_levels",
+        "label": "Níveis da comunidade (F1 > Levels no jogo)",
+        "note": "Monta a lista lendo o arquivo do servidor de níveis no archive.org: 2,65 GB pela internet, de 15 a 30 minutos. Os níveis são baixados um por um quando você escolhe no jogo.",
+        "os": ["windows", "linux"],
+        "default": false,
+        "args": ["--levels"]
+      }
+    ]
   },
   "start": {
     "program": ["lbp1.cmd", "lbp1.sh"],

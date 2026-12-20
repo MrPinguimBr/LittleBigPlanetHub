@@ -83,6 +83,9 @@ main{padding:30px clamp(18px,4vw,48px) 56px;max-width:1120px}
 .field input{flex:1;min-width:0;border:2px solid var(--line);background:#fffaf0;border-radius:8px;padding:7px 10px}
 .field input:focus{border-color:var(--thread);outline:none}
 
+.how{margin:8px 0 0;padding-left:20px;font-size:13.5px;color:var(--ink-soft)}
+.how li{margin:2px 0}
+.how a{color:var(--thread)}
 .saves{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px;max-height:250px;overflow:auto}
 .saves li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:6px;background:var(--paper-2)}
 .saves span{font-size:13.5px;overflow-wrap:anywhere}
@@ -207,9 +210,20 @@ function stepsFor(g) {
     {done: !!g.disc, title: "Ligar o disco",
      what: g.disc ? `${g.disc.title_id} (${g.disc.region}), versão ${g.disc.version}.` : "A pasta do seu jogo, a que contém PS3_GAME. Uma .iso precisa ser extraída antes.",
      extra: h("div", {class: "field"}, discIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("link_disc", {path: discIn.value})}, "Ligar"))},
-    {done: g.eboot, title: "Copiar o EBOOT descriptografado",
-     what: g.eboot ? "game/EBOOT.elf está no lugar." : "No RPCS3: Utilities > Decrypt PS3 Binaries, com o PS3_GAME/USRDIR/EBOOT.BIN do disco.",
-     extra: h("div", {class: "field"}, ebootIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("set_eboot", {path: ebootIn.value})}, "Copiar"))},
+    {done: g.eboot, title: "EBOOT descriptografado",
+     what: g.eboot ? (g.eboot_auto ? "Achei o .elf que o RPCS3 deixou ao lado do EBOOT.BIN e copiei." : "game/EBOOT.elf está no lugar.")
+                   : "Quem descriptografa é o RPCS3, com um clique seu. A coleção acha o resultado sozinha.",
+     extra: h("div", {},
+       g.eboot ? null : h("ol", {class: "how"},
+         h("li", {}, g.rpcs3 ? `Abra o RPCS3 (${g.rpcs3}).` : "Instale o RPCS3 oficial."),
+         h("li", {}, "Se for a primeira vez: File > Install Firmware, com o PS3UPDAT.PUP do ",
+           h("a", {href: "https://www.playstation.com/support/hardware/ps3/system-software/", target: "_blank", rel: "noopener noreferrer"}, "site da PlayStation"), "."),
+         h("li", {}, "Utilities > Decrypt PS3 Binaries, escolhendo PS3_GAME/USRDIR/EBOOT.BIN da pasta do jogo."),
+         h("li", {}, "Pronto: o .elf aparece ao lado do EBOOT.BIN e a coleção copia sozinha.")),
+       h("div", {class: "row", style: "margin-top:8px"},
+         g.rpcs3 ? h("button", {class: "btn small", onclick: () => action("open_rpcs3")}, "Abrir o RPCS3")
+                 : h("button", {class: "btn small", disabled: busy, onclick: () => action("install_rpcs3")}, g.platform === "windows" ? "Baixar o RPCS3" : "Instalar o RPCS3")),
+       h("div", {class: "field"}, ebootIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("set_eboot", {path: ebootIn.value})}, "Usar este .elf")))},
     {done: !!g.firmware, title: "Achar o firmware do PS3",
      what: g.firmware ? g.firmware : "Instale o firmware no RPCS3 (File > Install Firmware) ou escreva onde está a pasta dev_flash.",
      extra: h("div", {class: "field"}, fwIn, h("button", {class: "btn small", onclick: () => action("set_firmware", {path: fwIn.value})}, "Usar"))},
@@ -237,7 +251,8 @@ function render() {
 
   let mainBtn;
   if (g.playing) mainBtn = h("button", {class: "btn main", onclick: () => action("stop")}, "Fechar o jogo");
-  else if (busy) mainBtn = h("button", {class: "btn main", disabled: true}, g.job.name === "build" ? "Compilando…" : "Instalando…");
+  else if (busy) mainBtn = h("button", {class: "btn main", disabled: true},
+    {build: "Compilando…", levels: "Montando a lista…", rpcs3: "Baixando o RPCS3…"}[g.job.name] || "Instalando…");
   else if (g.next === "play") mainBtn = h("button", {class: "btn main", onclick: () => action("play")}, "Jogar");
   else if (g.next === "setup") mainBtn = h("button", {class: "btn main", onclick: () => action("setup")}, "Instalar");
   else if (g.next === "build") mainBtn = h("button", {class: "btn main", onclick: () => action("build")}, "Compilar");
@@ -282,6 +297,13 @@ function render() {
         h("button", {class: "btn small", disabled: g.playing,
           onclick: () => action("restore", {name: b.name}, `Restaurar ${b.name}?\n\nO save de agora vira um backup antes. Nada é apagado.`)}, "Restaurar"))))
       : null,
+    h("div", {class: "note"}, h("h2", {}, "Níveis da comunidade"),
+      h("p", {}, !g.levels ? "Instale o projeto primeiro."
+        : g.levels.list ? `${g.levels.count.toLocaleString("pt-BR")} níveis de 2008 na lista, ${g.levels.downloaded} arquivos já baixados. No jogo: F1 > Levels, escolha um e ele abre no lugar de First Steps.`
+        : g.levels.partial ? "A lista ficou pela metade. Continue de onde parou."
+        : "Os níveis que os jogadores publicaram, guardados no archive.org. A lista leva de 15 a 30 minutos para montar; depois cada nível baixa na hora em que você escolhe no jogo."),
+      g.levels && !g.levels.list ? h("button", {class: "btn small", disabled: busy || g.playing || !g.installed,
+        onclick: () => action("levels")}, g.levels.partial ? "Continuar a lista" : "Montar a lista de níveis") : null),
     h("div", {class: "note"}, h("h2", {}, "Cache de shaders"),
       h("p", {}, `${size(g.shader_cache)} guardados. Ele evita travadas na segunda vez que algo aparece. Só limpe se a imagem parecer errada.`),
       h("button", {class: "btn small", disabled: g.playing || !g.shader_cache,

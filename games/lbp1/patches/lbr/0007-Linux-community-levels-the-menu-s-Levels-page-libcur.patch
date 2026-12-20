@@ -1,0 +1,656 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Mr. Pinguim" <mrpinguimbr@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:46:29 -0300
+Subject: [PATCH] Linux: community levels (the menu's Levels page): libcurl
+ downloads, the level's world, and run.sh starting the game again into it
+
+---
+ CMakeLists.txt       |   3 +
+ ps3recomp            |   2 +-
+ run.sh               |   9 +-
+ src/port/community.c | 544 ++++++++++++++++++++++++++++++++++++++++++-
+ src/port/menu.c      |   4 +-
+ tools/build-linux.sh |   7 +-
+ 6 files changed, 560 insertions(+), 9 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f1caf81..4fd0d27 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -158,6 +158,9 @@ elseif(UNIX AND NOT APPLE)
+     find_package(PkgConfig REQUIRED)
+     pkg_check_modules(LBP_FONTS REQUIRED IMPORTED_TARGET freetype2 fontconfig)
+     target_link_libraries(LittleBigRecomp PRIVATE PkgConfig::LBP_FONTS)
++    # the menu's Levels page downloads community levels from archive.org
++    pkg_check_modules(LBP_CURL REQUIRED IMPORTED_TARGET libcurl)
++    target_link_libraries(LittleBigRecomp PRIVATE PkgConfig::LBP_CURL)
+     if(TARGET SDL2::SDL2)
+         target_link_libraries(LittleBigRecomp PRIVATE SDL2::SDL2)
+     else()
+diff --git a/ps3recomp b/ps3recomp
+index 7558c99..70a7ad1 160000
+--- a/ps3recomp
++++ b/ps3recomp
+@@ -1 +1 @@
+-Subproject commit 7558c99265c315915cbc4a905fb25d52314a09aa
++Subproject commit 70a7ad1ba48c0bc2652403615544c0e1e16d0719
+diff --git a/run.sh b/run.sh
+index 7a576d6..4dc1c26 100755
+--- a/run.sh
++++ b/run.sh
+@@ -28,4 +28,11 @@ export PS3_NET_SOCKETS="${PS3_NET_SOCKETS:-1}"
+ # Every guest call is a host call, and the guest's main thread runs on the
+ # program's own: give it the 512 MB of stack it gets on Windows and macOS.
+ [ "$(uname)" = Linux ] && ulimit -s 524288 2>/dev/null
+-exec ./build/LittleBigRecomp game/EBOOT.elf "$@"
++# The menu's Levels page leaves levels/next.txt and closes the game: it starts again
++# into the chosen level (or back into the story), as the Windows launcher does.
++rm -f levels/next.txt
++while :; do
++    ./build/LittleBigRecomp game/EBOOT.elf "$@"
++    code=$?
++    [ "$code" -lt 128 ] && [ -f levels/next.txt ] || exit "$code"
++done
+diff --git a/src/port/community.c b/src/port/community.c
+index 1ee79c5..733de49 100644
+--- a/src/port/community.c
++++ b/src/port/community.c
+@@ -486,9 +486,549 @@ void lbp_level_at_start(void)
+     fprintf(stderr, "[levels] %s: %d files, %s\n", root, n, s_playing[0] ? "in place of First Steps" : "not possible, the story instead");
+     free(names);
+ }
++#elif defined(__linux__)
++/* Linux: the same as above, with libcurl for the downloads, pthreads, symbolic links in place of
++ * junctions, and the run.sh / lbp1.py loop in place of the Windows launcher's restart. */
++#include <curl/curl.h>
++#include <dirent.h>
++#include <errno.h>
++#include <limits.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <wchar.h>
++
++#define NEWEST      0x23Du
++#define LIST        "levels/list.tsv"
++#define FIRST_STEPS 26374u
++#define MAX_FILES   4096
++#define WORLD       "levels/world"
++
++static uint32_t be(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
++static void put_be(uint8_t* p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
++static int there(const char* path) { struct stat st; return lstat(path, &st) == 0; }
++
++static uint8_t* load(const char* path, size_t* size)
++{
++    FILE* f = fopen(path, "rb");
++    if (!f) return NULL;
++    fseek(f, 0, SEEK_END);
++    const long n = ftell(f);
++    fseek(f, 0, SEEK_SET);
++    uint8_t* b = n >= 0 ? (uint8_t*)malloc((size_t)n + 1) : NULL;
++    if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
++    fclose(f);
++    if (b) { b[n] = 0; *size = (size_t)n; }
++    return b;
++}
++
++static int copy_file(const char* from, const char* to)
++{
++    FILE* a = fopen(from, "rb");
++    if (!a) return 0;
++    FILE* b = fopen(to, "wb");
++    if (!b) { fclose(a); return 0; }
++    char buf[1 << 16];
++    size_t n;
++    int ok = 1;
++    while ((n = fread(buf, 1, sizeof buf, a)) > 0) if (fwrite(buf, 1, n, b) != n) { ok = 0; break; }
++    fclose(a);
++    if (fclose(b)) ok = 0;
++    return ok;
++}
++
++/* ---- the list ----------------------------------------------------------- */
++
++static lbp_level* s_all;
++static int *s_found, s_n_all = -1, s_n_found;
++
++static void load_list(void)
++{
++    if (s_n_all >= 0) return;
++    s_n_all = 0;
++    size_t size = 0;
++    char* t = (char*)load(LIST, &size);   /* stays: the levels point into it */
++    if (!t) return;
++    int lines = 0;
++    for (size_t i = 0; i < size; i++) lines += t[i] == '\n';
++    s_all = (lbp_level*)calloc((size_t)lines + 1, sizeof *s_all);
++    s_found = (int*)malloc(((size_t)lines + 1) * sizeof *s_found);
++    if (!s_all || !s_found) return;
++    for (char* p = t; p && *p; ) {
++        char *f[6], *end = strchr(p, '\n');
++        int n = 0;
++        if (end) *end = 0;
++        for (char* q = p; q && n < 6; ) { f[n++] = q; q = strchr(q, '\t'); if (q) *q++ = 0; }
++        if (n == 6 && strlen(f[0]) == 40 && strspn(f[0], "0123456789abcdef") == 40) {
++            lbp_level* lv = &s_all[s_n_all];
++            lv->root = f[0]; lv->hearts = atoi(f[1]); lv->plays = atoi(f[2]);
++            lv->name = f[3]; lv->author = f[4]; lv->about = f[5];
++            s_found[s_n_all] = s_n_all;
++            s_n_all++;
++        }
++        p = end ? end + 1 : NULL;
++    }
++    s_n_found = s_n_all;
++}
++
++static int has(const char* text, const char* word, size_t n)
++{
++    for (; *text; text++) if (!strncasecmp(text, word, n)) return 1;
++    return 0;
++}
++
++void lbp_levels_search(const char* words)
++{
++    load_list();
++    s_n_found = 0;
++    for (int i = 0; i < s_n_all; i++) {
++        const char* w = words;
++        int ok = 1;
++        while (ok && *w) {
++            while (*w == ' ') w++;
++            const size_t n = strcspn(w, " ");
++            if (n) ok = has(s_all[i].name, w, n) || has(s_all[i].author, w, n);
++            w += n;
++        }
++        if (ok) s_found[s_n_found++] = i;
++    }
++}
++int lbp_levels_count(void) { load_list(); return s_n_found; }
++const lbp_level* lbp_levels_at(int i) { return i >= 0 && i < lbp_levels_count() ? &s_all[s_found[i]] : NULL; }
++
++/* ---- SHA-1, for checking each file is what its name says ------------------ */
++
++static uint32_t rol(uint32_t v, int k) { return v << k | v >> (32 - k); }
++static void sha1_block(uint32_t h[5], const uint8_t* p)
++{
++    uint32_t w[80];
++    for (int i = 0; i < 16; i++) w[i] = be(p + 4 * i);
++    for (int i = 16; i < 80; i++) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
++    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
++    for (int i = 0; i < 80; i++) {
++        uint32_t f, k;
++        if (i < 20)      { f = (b & c) | (~b & d);          k = 0x5A827999u; }
++        else if (i < 40) { f = b ^ c ^ d;                   k = 0x6ED9EBA1u; }
++        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
++        else             { f = b ^ c ^ d;                   k = 0xCA62C1D6u; }
++        const uint32_t t = rol(a, 5) + f + e + k + w[i];
++        e = d; d = c; c = rol(b, 30); b = a; a = t;
++    }
++    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
++}
++static int sha1(const uint8_t* b, size_t n, uint8_t out[20])
++{
++    uint32_t h[5] = { 0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u };
++    size_t i = 0;
++    for (; i + 64 <= n; i += 64) sha1_block(h, b + i);
++    uint8_t tail[128] = { 0 };
++    const size_t left = n - i, pad = left < 56 ? 64 : 128;
++    memcpy(tail, b + i, left);
++    tail[left] = 0x80;
++    const uint64_t bits = (uint64_t)n * 8;
++    for (int k = 0; k < 8; k++) tail[pad - 1 - k] = (uint8_t)(bits >> (8 * k));
++    sha1_block(h, tail);
++    if (pad == 128) sha1_block(h, tail + 64);
++    for (int k = 0; k < 5; k++) put_be(out + 4 * k, h[k]);
++    return 1;
++}
++static void hex(const uint8_t* b, char out[41]) { for (int i = 0; i < 20; i++) sprintf(out + 2 * i, "%02x", b[i]); }
++
++/* ---- fetching ----------------------------------------------------------- */
++
++static volatile int s_state;
++static wchar_t s_say[160];
++static char s_ready[41];
++
++typedef struct { uint8_t* b; size_t n, room; int bad; } grow;
++static size_t got_bytes(char* p, size_t one, size_t k, void* u)
++{
++    grow* g = (grow*)u;
++    const size_t n = one * k;
++    if (g->n + n > g->room) {
++        size_t room = g->room ? g->room : 262144;
++        while (room < g->n + n) room *= 2;
++        if (room > (64u << 20)) { g->bad = 1; return 0; }
++        uint8_t* more = (uint8_t*)realloc(g->b, room);
++        if (!more) { g->bad = 1; return 0; }
++        g->b = more; g->room = room;
++    }
++    memcpy(g->b + g->n, p, n);
++    g->n += n;
++    return n;
++}
++
++static uint8_t* ask(CURL* net, const char* h, size_t* size, int* code)
++{
++    char url[200];
++    snprintf(url, sizeof url, "https://archive.org/download/dry23r%.1s/dry%.2s.zip/%.2s%%2F%.2s%%2F%s", h, h, h, h + 2, h);
++    grow g = { 0 };
++    long status = 0;
++    *size = 0; *code = 0;
++    curl_easy_setopt(net, CURLOPT_URL, url);
++    curl_easy_setopt(net, CURLOPT_WRITEFUNCTION, got_bytes);
++    curl_easy_setopt(net, CURLOPT_WRITEDATA, &g);
++    if (curl_easy_perform(net) == CURLE_OK) curl_easy_getinfo(net, CURLINFO_RESPONSE_CODE, &status);
++    *code = (int)status;
++    if (status != 200 || g.bad) { free(g.b); return NULL; }
++    *size = g.n;
++    return g.b;
++}
++
++/* levels/files/<name>: there already, or asked for; only kept if it is what its name says */
++static uint8_t* file_of(CURL* net, const char* h, size_t* size, int* code)
++{
++    char path[80], now[41];
++    uint8_t sum[20], *b;
++    snprintf(path, sizeof path, "levels/files/%s", h);
++    *code = 200;
++    if ((b = load(path, size)) != NULL) {
++        if (sha1(b, *size, sum) && (hex(sum, now), !strcmp(now, h))) return b;
++        free(b);
++    }
++    for (int k = 0; net && k < 4; k++) {
++        if (k) usleep((1000u << k) * 1000u);
++        b = ask(net, h, size, code);
++        if (b && sha1(b, *size, sum) && (hex(sum, now), !strcmp(now, h))) {
++            FILE* f = fopen(path, "wb");
++            const int ok = f && fwrite(b, 1, *size, f) == *size;
++            if (f && fclose(f)) { unlink(path); free(b); return NULL; }
++            if (ok) return b;
++            unlink(path);
++        }
++        free(b);
++        if (*code == 404) break;
++    }
++    return NULL;
++}
++
++/* A level's files, from the root on: each names the ones it uses. net NULL: only
++ * what is here already. Returns how many, or 0 with the reason in say. */
++static int collect(CURL* net, const char* root, char (*names)[41], wchar_t* say, int* missing)
++{
++    int n = 1;
++    *missing = 0;
++    strcpy(names[0], root);
++    for (int i = 0; i < n; i++) {
++        size_t size;
++        int code;
++        if (net) swprintf(say, 160, L"Getting the level: file %d of %d.", i + 1, n);
++        uint8_t* b = file_of(net, names[i], &size, &code);
++        if (!b) {
++            if (i == 0) {
++                wcscpy(say, code == 404 ? L"The archive doesn't have this level." : L"Couldn't reach archive.org. Check the internet connection.");
++                return 0;
++            }
++            if (code != 404) { wcscpy(say, L"The download stopped. Choose the level again to go on."); return 0; }
++            names[i][0] = 0;            /* some were gone from the server already */
++            ++*missing;
++            continue;
++        }
++        const int list = size > 16 && (b[3] == 'b' || b[3] == 't') && memcmp(b, "TEX", 3) && memcmp(b, "GTF", 3);
++        if (i == 0 && (!list || memcmp(b, "LVL", 3))) { free(b); wcscpy(say, L"This isn't a level the game can open."); return 0; }
++        if (list) {
++            const uint32_t made = be(b + 4), at = be(b + 8);
++            if (made > NEWEST) {
++                free(b);
++                wcscpy(say, L"This one needs a newer version of the game than your disc has.");
++                return 0;
++            }
++            if (made >= 0x109 && at >= 12 && at + 4 <= size) {
++                uint32_t count = be(b + at);
++                for (size_t p = at + 4; count && p < size; count--) {
++                    const int kind = b[p++];
++                    if (kind & 2) p += 4;
++                    else if (kind & 1) {
++                        char h[41];
++                        int known = 0;
++                        if (p + 20 > size) break;
++                        hex(b + p, h);
++                        p += 20;
++                        for (int k = 0; k < n && !known; k++) known = !strcmp(names[k], h);
++                        if (!known && n < MAX_FILES) strcpy(names[n++], h);
++                    }
++                    p += 4;
++                }
++            }
++        }
++        free(b);
++    }
++    return n;
++}
++
++static void* getting(void* arg)
++{
++    char* root = (char*)arg;
++    char (*names)[41] = malloc(MAX_FILES * sizeof *names);
++    int n = 0, missing = 0;
++    mkdir("levels", 0755);
++    mkdir("levels/files", 0755);
++    CURL* net = curl_easy_init();
++    if (net && names) {
++        curl_easy_setopt(net, CURLOPT_USERAGENT, "LevelList/1.0");
++        curl_easy_setopt(net, CURLOPT_FOLLOWLOCATION, 1L);
++        curl_easy_setopt(net, CURLOPT_CONNECTTIMEOUT, 15L);
++        curl_easy_setopt(net, CURLOPT_LOW_SPEED_LIMIT, 1L);
++        curl_easy_setopt(net, CURLOPT_LOW_SPEED_TIME, 60L);
++        curl_easy_setopt(net, CURLOPT_NOSIGNAL, 1L);
++        n = collect(net, root, names, s_say, &missing);
++    } else wcscpy(s_say, L"The download couldn't start.");
++    if (net) curl_easy_cleanup(net);
++    if (n) {
++        strcpy(s_ready, root);
++        if (missing) swprintf(s_say, 160, L"Ready, though %d of its pictures or objects are lost. A again restarts into it.", missing);
++        else wcscpy(s_say, L"Ready. Choose it again to restart, then go to Story, The Gardens, First Steps.");
++    }
++    free(names);
++    free(root);
++    __atomic_store_n(&s_state, n ? LBP_LV_READY : LBP_LV_FAILED, __ATOMIC_SEQ_CST);
++    return NULL;
++}
++
++void lbp_level_get(const lbp_level* lv)
++{
++    static int curl_ready;
++    if (!lv || s_state == LBP_LV_GETTING) return;
++    if (!curl_ready) curl_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
++    s_ready[0] = 0;
++    wcscpy(s_say, L"Asking archive.org for the level.");
++    __atomic_store_n(&s_state, LBP_LV_GETTING, __ATOMIC_SEQ_CST);
++    pthread_t t;
++    char* root = strdup(lv->root);
++    if (root && pthread_create(&t, NULL, getting, root) == 0) pthread_detach(t);
++    else { free(root); __atomic_store_n(&s_state, LBP_LV_FAILED, __ATOMIC_SEQ_CST); }
++}
++int lbp_level_state(wchar_t* say, int n) { if (say) { wcsncpy(say, s_say, (size_t)n - 1); say[n - 1] = 0; } return (int)s_state; }
++int lbp_level_is_ready(const lbp_level* lv) { return lv && s_state == LBP_LV_READY && !strcmp(s_ready, lv->root); }
++
++/* run.sh and lbp1.py start the game again when this file is there. */
++static int s_last_read;
++int lbp_level_play(const lbp_level* lv)
++{
++    mkdir("levels", 0755);
++    FILE* f = fopen("levels/next.txt", "wb");
++    if (!f) return 0;
++    if (lv) {
++        fprintf(f, "%s\n%s\n", lv->root, lv->name);
++        FILE* last = fopen("levels/last.txt", "wb");
++        if (last) { fprintf(last, "%s\n", lv->root); fclose(last); }
++        s_last_read = 0;
++    }
++    else fputs("story\n", f);
++    fclose(f);
++    return 1;
++}
++
++/* ---- the world a level is played in ------------------------------------- */
++
++static wchar_t s_playing[128];
++const wchar_t* lbp_level_playing(void) { return s_playing[0] ? s_playing : NULL; }
++
++const char* lbp_level_last(void)
++{
++    static char root[64];
++    if (s_last_read) return root;
++    s_last_read = 1;
++    root[0] = 0;
++    FILE* f = fopen("levels/last.txt", "rb");
++    if (!f) return root;
++    if (!fgets(root, sizeof root, f)) root[0] = 0;
++    fclose(f);
++    root[strcspn(root, "\r\n")] = 0;
++    return root;
++}
++
++static void link_to(const char* link, const char* to)
++{
++    char full[PATH_MAX];
++    if (there(link) || !realpath(to, full)) return;
++    if (symlink(full, link)) fprintf(stderr, "[levels] couldn't link %s: %s\n", link, strerror(errno));
++}
++
++/* a folder and what is in it. link: sounds and archives, which nothing writes to, are the same file twice */
++static void mirror(const char* from, const char* to, int hard)
++{
++    char a[1024], b[1024];
++    mkdir(to, 0755);
++    DIR* d = opendir(from);
++    if (!d) return;
++    struct dirent* f;
++    while ((f = readdir(d)) != NULL) {
++        if (!strcmp(f->d_name, ".") || !strcmp(f->d_name, "..")) continue;
++        if (!strcasecmp(f->d_name, "data.farc") || !strncasecmp(f->d_name, "EBOOT.", 6)) continue;
++        snprintf(a, sizeof a, "%s/%s", from, f->d_name);
++        snprintf(b, sizeof b, "%s/%s", to, f->d_name);
++        struct stat st;
++        if (stat(a, &st)) continue;
++        if (S_ISDIR(st.st_mode)) mirror(a, b, hard);
++        else if (hard && (strstr(f->d_name, ".fsb") || strstr(f->d_name, ".farc") || strstr(f->d_name, ".sdat"))) {
++            if (!there(b) && link(a, b)) copy_file(a, b);
++        }
++        else copy_file(a, b);
++    }
++    closedir(d);
++}
++
++typedef struct { uint8_t sha[20]; uint32_t at, size; } farc_entry;
++static int by_sha(const void* a, const void* b) { return memcmp(a, b, 20); }
++
++/* the disc's data.farc and blurayguids.map with the level in them */
++static int put_level(const char* hdd, const char* root, char (*names)[41], int n)
++{
++    char path[1024];
++    size_t size, msize, rsize = 0;
++    int ok = 0;
++    snprintf(path, sizeof path, "%s/PS3_GAME/USRDIR/data.farc", hdd);
++    uint8_t* farc = load(path, &size);
++    snprintf(path, sizeof path, "%s/PS3_GAME/USRDIR/output/blurayguids.map", hdd);
++    uint8_t* map = load(path, &msize);
++    farc_entry* e = NULL;
++    FILE* f = NULL;
++    if (!farc || !map || size < 8 || memcmp(farc + size - 4, "FARC", 4)) goto done;
++    const uint32_t had = be(farc + size - 8);
++    if ((uint64_t)had * 28 + 8 > size) goto done;
++    const size_t table = size - 8 - (size_t)had * 28;
++    uint32_t count = had, at = (uint32_t)table;
++    e = (farc_entry*)malloc((size_t)(had + (uint32_t)n) * sizeof *e);
++    if (!e) goto done;
++    for (uint32_t i = 0; i < had; i++) {
++        const uint8_t* p = farc + table + i * 28;
++        memcpy(e[i].sha, p, 20); e[i].at = be(p + 20); e[i].size = be(p + 24);
++    }
++    f = fopen(WORLD "/PS3_GAME/USRDIR/data.farc", "wb");
++    if (!f || fwrite(farc, 1, table, f) != table) goto done;
++    for (int i = 0; i < n; i++) {
++        size_t one;
++        farc_entry k;
++        if (!names[i][0]) continue;
++        for (int j = 0; j < 20; j++) { unsigned v; sscanf(names[i] + 2 * j, "%2x", &v); k.sha[j] = (uint8_t)v; }
++        snprintf(path, sizeof path, "levels/files/%s", names[i]);
++        uint8_t* b = load(path, &one);
++        if (!b) goto done;
++        if (i == 0) rsize = one;
++        if (!bsearch(k.sha, e, had, sizeof *e, by_sha)) {
++            k.at = at; k.size = (uint32_t)one;
++            if (fwrite(b, 1, one, f) != one) { free(b); goto done; }
++            at += (uint32_t)one;
++            e[count++] = k;
++        }
++        free(b);
++    }
++    qsort(e, count, sizeof *e, by_sha);
++    for (uint32_t i = 0; i < count; i++) {
++        uint8_t p[28];
++        memcpy(p, e[i].sha, 20); put_be(p + 20, e[i].at); put_be(p + 24, e[i].size);
++        if (fwrite(p, 1, 28, f) != 28) goto done;
++    }
++    uint8_t tail[8] = { 0, 0, 0, 0, 'F', 'A', 'R', 'C' };
++    put_be(tail, count);
++    if (fwrite(tail, 1, 8, f) != 8) goto done;
++
++    /* path length, path, date (8), size (4), SHA-1, number */
++    uint32_t left = be(map + 4);
++    for (size_t p = 8; left && p + 4 <= msize; left--) {
++        p += 4 + be(map + p);
++        if (p + 36 > msize) goto done;
++        if (be(map + p + 32) == FIRST_STEPS) {
++            put_be(map + p + 8, (uint32_t)rsize);
++            for (int j = 0; j < 20; j++) { unsigned v; sscanf(root + 2 * j, "%2x", &v); map[p + 12 + j] = (uint8_t)v; }
++            ok = 1;
++        }
++        p += 36;
++    }
++    if (ok) {
++        FILE* m = fopen(WORLD "/PS3_GAME/USRDIR/output/blurayguids.map", "wb");
++        ok = m && fwrite(map, 1, msize, m) == msize;
++        if (m && fclose(m)) ok = 0;
++    }
++done:
++    if (f && fclose(f)) ok = 0;
++    free(farc); free(map); free(e);
++    return ok;
++}
++
++/* the world of the last level: made again for each one, so nothing stale is read */
++static void clear_world(const char* path)
++{
++    DIR* d = opendir(path);
++    if (!d) { unlink(path); return; }
++    struct dirent* f;
++    char p[1024];
++    while ((f = readdir(d)) != NULL) {
++        if (!strcmp(f->d_name, ".") || !strcmp(f->d_name, "..")) continue;
++        snprintf(p, sizeof p, "%s/%s", path, f->d_name);
++        struct stat st;
++        if (lstat(p, &st)) continue;
++        if (S_ISDIR(st.st_mode)) clear_world(p);      /* links are removed, never followed */
++        else unlink(p);
++    }
++    closedir(d);
++    rmdir(path);
++}
++
++void lbp_level_at_start(void)
++{
++    char root[64] = "", name[256] = "", from[1024], full[PATH_MAX];
++    wchar_t say[160];
++    int missing;
++    FILE* f = fopen("levels/next.txt", "rb");
++    if (!f) return;
++    if (fgets(root, sizeof root, f) && fgets(name, sizeof name, f)) name[strcspn(name, "\r\n")] = 0;
++    fclose(f);
++    unlink("levels/next.txt");
++    root[strcspn(root, "\r\n")] = 0;
++    if (strlen(root) != 40 || strspn(root, "0123456789abcdef") != 40) return;     /* the story */
++    char hdd[800];
++    const char* env = getenv("PS3_VFS_ROOT");
++    snprintf(hdd, sizeof hdd, "%s", env && *env ? env : "hdd");
++    char (*names)[41] = malloc(MAX_FILES * sizeof *names);
++    const int n = names ? collect(NULL, root, names, say, &missing) : 0;
++    if (n) {
++        clear_world(WORLD);
++        mkdir(WORLD, 0755);
++        mkdir(WORLD "/PS3_GAME", 0755);
++        mkdir(WORLD "/PS3_GAME/USRDIR", 0755);
++        snprintf(from, sizeof from, "%s/PS3_GAME/USRDIR/gamedata", hdd);
++        link_to(WORLD "/PS3_GAME/USRDIR/gamedata", from);
++        snprintf(from, sizeof from, "%s/PS3_GAME/TROPDIR", hdd);
++        link_to(WORLD "/PS3_GAME/TROPDIR", from);
++        snprintf(from, sizeof from, "%s/cache", hdd);     /* everything in it goes by its SHA-1 */
++        link_to(WORLD "/cache", from);
++        static const char* const loose[] = { "PARAM.SFO", "ICON0.PNG", "PS3LOGO.DAT", "USRDIR/data.sdat", "USRDIR/data.sdat.dec" };
++        for (int i = 0; i < 5; i++) {
++            char to[1024];
++            snprintf(from, sizeof from, "%s/PS3_GAME/%s", hdd, loose[i]);
++            snprintf(to, sizeof to, WORLD "/PS3_GAME/%s", loose[i]);
++            copy_file(from, to);
++        }
++        mkdir(WORLD "/PS3_GAME/USRDIR/output", 0755);
++        snprintf(from, sizeof from, "%s/home", hdd);
++        mirror(from, WORLD "/home", 0);
++        snprintf(from, sizeof from, "%s/game", hdd);
++        mirror(from, WORLD "/game", 1);
++        if (put_level(hdd, root, names, n)) {
++            char installed[512];
++            snprintf(installed, sizeof installed, WORLD "/game/%s/USRDIR/data.farc", lbp_title_id());
++            unlink(installed);
++            if (link(WORLD "/PS3_GAME/USRDIR/data.farc", installed))
++                copy_file(WORLD "/PS3_GAME/USRDIR/data.farc", installed);
++            if (there(installed) && realpath(WORLD, full)) {
++                setenv("PS3_VFS_ROOT", full, 1);
++                mbstowcs(s_playing, name[0] ? name : "Community level", 127);
++                s_playing[127] = 0;
++            }
++        }
++    }
++    fprintf(stderr, "[levels] %s: %d files, %s\n", root, n, s_playing[0] ? "in place of First Steps" : "not possible, the story instead");
++    free(names);
++}
+ #else
+-/* Linux: no downloads yet (the Windows build fetches levels with WinHTTP), so
+- * the Levels page is empty and the story is what plays. */
++/* other systems: no downloads yet, so the Levels page is empty and the story is what plays */
+ int  lbp_levels_count(void) { return 0; }
+ const lbp_level* lbp_levels_at(int i) { (void)i; return 0; }
+ void lbp_levels_search(const char* words) { (void)words; }
+diff --git a/src/port/menu.c b/src/port/menu.c
+index 6006cd1..5d5054f 100644
+--- a/src/port/menu.c
++++ b/src/port/menu.c
+@@ -185,7 +185,7 @@ static const row k_game[] = {
+     ACTION(L"Back up the save now", act_backup, L"Keeps a copy of your progress on this PC."),
+     ACTION(L"Bring back the newest backup", act_restore, L"Happens at the next start. The save it replaces is kept too."),
+     ACTION(L"Reset every setting", act_defaults, L"Your save isn't touched."),
+-#ifdef _WIN32   /* community levels: Windows only so far */
++#if defined(_WIN32) || defined(__linux__)   /* community levels */
+     ACTION(L"Back to the story", act_story, L"After a community level. The game restarts with your own save."),
+ #endif
+     ACTION(L"Quit the game", act_quit, L"Save from the Pod first."),
+@@ -197,7 +197,7 @@ static const struct { const wchar_t* name; const row* rows; int count; } k_tabs[
+     { L"Sound", k_sound, (int)(sizeof k_sound / sizeof *k_sound) },
+     { L"Controls", k_controls, (int)(sizeof k_controls / sizeof *k_controls) },
+     { L"Cheats", k_cheats, (int)(sizeof k_cheats / sizeof *k_cheats) },
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+     { L"Levels", NULL, 0 },
+ #endif
+     { L"Trophies", NULL, -1 },
+diff --git a/tools/build-linux.sh b/tools/build-linux.sh
+index c9e5011..8b25e65 100755
+--- a/tools/build-linux.sh
++++ b/tools/build-linux.sh
+@@ -20,13 +20,14 @@ for c in clang clang++ cmake ninja python3 pkg-config; do command -v "$c" >/dev/
+ [ -f /usr/include/vulkan/vulkan.h ] || [ -n "${VULKAN_SDK:-}" ] || missing+=("vulkan headers")
+ pkg-config --exists sdl2 2>/dev/null || missing+=("SDL2")
+ pkg-config --exists freetype2 fontconfig 2>/dev/null || missing+=("freetype/fontconfig")
++pkg-config --exists libcurl 2>/dev/null || missing+=("libcurl")
+ [ -d /usr/lib/cmake/glslang ] || [ -d /usr/lib64/cmake/glslang ] || [ -d /usr/lib/x86_64-linux-gnu/cmake/glslang ] \
+     || missing+=("glslang")
+ if [ ${#missing[@]} -gt 0 ]; then
+     echo "Missing: ${missing[*]}" >&2
+-    echo "  Arch/CachyOS: sudo pacman -S --needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang freetype2 fontconfig" >&2
+-    echo "  Debian/Ubuntu: sudo apt install clang cmake ninja-build python3-venv pkg-config libvulkan-dev libsdl2-dev glslang-dev glslang-tools spirv-tools libfreetype-dev libfontconfig-dev" >&2
+-    echo "  Fedora: sudo dnf install clang cmake ninja-build python3 pkgconf vulkan-headers vulkan-loader SDL2-devel glslang-devel freetype-devel fontconfig-devel" >&2
++    echo "  Arch/CachyOS: sudo pacman -S --needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang freetype2 fontconfig curl" >&2
++    echo "  Debian/Ubuntu: sudo apt install clang cmake ninja-build python3-venv pkg-config libvulkan-dev libsdl2-dev glslang-dev glslang-tools spirv-tools libfreetype-dev libfontconfig-dev libcurl4-openssl-dev" >&2
++    echo "  Fedora: sudo dnf install clang cmake ninja-build python3 pkgconf vulkan-headers vulkan-loader SDL2-devel glslang-devel freetype-devel fontconfig-devel libcurl-devel" >&2
+     exit 1
+ fi
+ [ -f ps3recomp/CMakeLists.txt ] || { say "Getting the ps3recomp runtime (git submodule)..."; git submodule update --init; }
+-- 
+2.43.0
+

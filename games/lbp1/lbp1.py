@@ -6,6 +6,8 @@ One program does everything, so the hub, RecompLauncher and the terminal run the
     lbp1.py setup <folder>                      download LittleBigRecomp and apply the hub's patches
     lbp1.py build <folder>                      lift the EBOOT and compile
     lbp1.py play  <folder>                      start the game
+    lbp1.py levels <folder>                     make the list of community levels for the menu's Levels page
+    lbp1.py get-rpcs3                           download the official RPCS3 (Linux AppImage) to decrypt the EBOOT with
     lbp1.py prepare --game=<copy> --eboot=<EBOOT.elf> [--firmware=<dev_flash>] --data=<folder>
                                                 RecompLauncher's setup step: everything above, inside <folder>
     lbp1.py start --game=<copy> [--firmware=<dev_flash>] --data=<folder>
@@ -106,6 +108,22 @@ def check_eboot(path):
     if magic != b"\x7fELF":
         raise Wrong("eboot", "Isso não é um EBOOT descriptografado (.elf).")
     return p
+
+
+def decrypted_beside(root):
+    """The EBOOT.elf RPCS3's Utilities > Decrypt PS3 Binaries leaves beside the disc's EBOOT.BIN, if it's there."""
+    if not root:
+        return None
+    usr = Path(root) / "PS3_GAME" / "USRDIR"
+    for name in ("EBOOT.elf", "EBOOT.ELF", "eboot.elf"):
+        p = usr / name
+        try:
+            with p.open("rb") as f:
+                if f.read(4) == b"\x7fELF":
+                    return p
+        except OSError:
+            pass
+    return None
 
 
 def flash_in(rpcs3):
@@ -313,6 +331,113 @@ def build(src, data=None, on_progress=None):
         raise Failed("A compilação terminou sem gerar o executável. Veja as mensagens acima.")
 
 
+# ------------------------------------------------------------------- RPCS3 ---
+# The collection never decrypts anything itself: RPCS3 does, when the player picks
+# Utilities > Decrypt PS3 Binaries. This only finds or installs the official RPCS3.
+
+RPCS3_HOME = Path.home() / "LittleBigPlanetCollection" / "rpcs3"
+RPCS3_FLATPAK = "net.rpcs3.RPCS3"
+RPCS3_RELEASES = "https://api.github.com/repos/RPCS3/rpcs3-binaries-linux/releases/latest"
+RPCS3_DOWNLOAD_PAGE = "https://rpcs3.net/download"
+
+
+def find_rpcs3():
+    """How to start RPCS3 here: (command list, what it is), or (None, None)."""
+    own = RPCS3_HOME / "rpcs3.AppImage"
+    if not WINDOWS and own.is_file() and os.access(own, os.X_OK):
+        return [str(own)], "instalado pela coleção"
+    exe = shutil.which("rpcs3")
+    if exe:
+        return [exe], "instalado no sistema"
+    if not WINDOWS and shutil.which("flatpak"):
+        if subprocess.run(["flatpak", "info", RPCS3_FLATPAK], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0:
+            return ["flatpak", "run", RPCS3_FLATPAK], "Flatpak"
+    if WINDOWS:
+        home = Path.home()
+        tops = [home / "Downloads", home / "Desktop", home / "Documents"]
+        tops += [Path(f"{d}:/") for d in "CDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{d}:/").exists()]
+        for top in tops:
+            try:
+                for r in sorted(top.glob("[Rr][Pp][Cc][Ss]3*"), reverse=True):
+                    if (r / "rpcs3.exe").is_file():
+                        return [str(r / "rpcs3.exe")], str(r)
+            except OSError:
+                pass
+    return None, None
+
+
+def get_rpcs3():
+    """The newest official RPCS3 AppImage from its GitHub releases, checked against GitHub's SHA-256."""
+    import urllib.request
+    if WINDOWS:
+        raise Failed(f"No Windows o RPCS3 vem em .7z: baixe em {RPCS3_DOWNLOAD_PAGE} e extraia numa pasta rpcs3.")
+    head = {"User-Agent": "LittleBigPlanet-Collection", "Accept": "application/vnd.github+json"}
+    progress(0.02, "Procurando a versão mais nova do RPCS3")
+    with urllib.request.urlopen(urllib.request.Request(RPCS3_RELEASES, headers=head), timeout=30) as r:
+        rel = json.load(r)
+    asset = next((a for a in rel.get("assets", []) if a["name"].endswith(".AppImage")
+                  and ("linux64" in a["name"] or "x86_64" in a["name"])), None)
+    if not asset:
+        raise Failed("O release mais novo do RPCS3 não tem um AppImage para x86_64.")
+    want = (asset.get("digest") or "").removeprefix("sha256:")
+    RPCS3_HOME.mkdir(parents=True, exist_ok=True)
+    part = RPCS3_HOME / "rpcs3.AppImage.part"
+    h, done, total = hashlib.sha256(), 0, asset.get("size") or 0
+    with urllib.request.urlopen(urllib.request.Request(asset["browser_download_url"], headers=head), timeout=60) as r, \
+            part.open("wb") as out:
+        last = 0
+        for chunk in iter(lambda: r.read(1 << 20), b""):
+            out.write(chunk)
+            h.update(chunk)
+            done += len(chunk)
+            if total and done - last > (4 << 20):
+                last = done
+                progress(0.05 + 0.9 * done / total, f"Baixando o RPCS3: {done >> 20} de {total >> 20} MB")
+    if want and h.hexdigest() != want:
+        part.unlink(missing_ok=True)
+        raise Failed("O download do RPCS3 veio diferente do que o GitHub publicou; nada foi instalado. Tente de novo.")
+    part.chmod(0o755)
+    part.replace(RPCS3_HOME / "rpcs3.AppImage")
+    progress(1, f"RPCS3 {asset['name']} instalado")
+
+
+# ------------------------------------------------------- community levels ---
+
+def levels_list_ready(src):
+    return (Path(src) / "levels" / "list.tsv").is_file()
+
+
+def levels(src, data=None, base=0.0, span=1.0):
+    """levels/list.tsv for the menu's Levels page, from archive.org's copy of the game's level server.
+    It reads that 2.65 GB database over the net in pieces and goes on where it stopped if it's run again.
+    The levels themselves are downloaded one at a time when they're chosen in the game."""
+    src = Path(src)
+    lv = src / "levels"
+    lv.mkdir(parents=True, exist_ok=True)
+    if levels_list_ready(src) and not (lv / "levels.db").exists():
+        progress(base + span, "A lista de níveis já está pronta")
+        return
+    env = build_env(data)
+    piece = re.compile(r"^(\d+) of (\d+) levels (\d+)")
+
+    def track(line):
+        m = piece.match(line)
+        if m and int(m.group(2)):
+            progress(base + span * 0.9 * int(m.group(1)) / int(m.group(2)),
+                     f"Lendo o servidor de níveis: {m.group(1)} de {m.group(2)} partes, {m.group(3)} níveis")
+
+    progress(base, "Lendo o servidor de níveis no archive.org (15 a 30 minutos)")
+    run([sys.executable, "tools/levels_fetch.py", lv / "levels.db"], cwd=src, env=env, on_line=track)
+    progress(base + span * 0.92, "Escrevendo a lista dos níveis que o disco abre")
+    run([sys.executable, "tools/levels_list.py", lv / "levels.db", lv / "list.tsv", "800"], cwd=src, env=env)
+    if not levels_list_ready(src):
+        raise Failed("A lista de níveis não foi escrita (a linha acima diz por quê).")
+    (lv / "levels.db").unlink(missing_ok=True)
+    n = sum(1 for _ in (lv / "list.tsv").open(encoding="utf-8"))
+    progress(base + span, f"{n} níveis da comunidade prontos: no jogo, F1 > Levels")
+
+
 # -------------------------------------------------------------------- play ---
 
 def play(src, vfs=None, firmware=None, data=None, copy=None, extra=()):
@@ -362,15 +487,22 @@ def play(src, vfs=None, firmware=None, data=None, copy=None, extra=()):
         (Path(data) / "logs").mkdir(parents=True, exist_ok=True)
         log = open(Path(data) / "logs" / "lbp1.log", "wb")
     proc = None
+    nxt = src / "levels" / "next.txt"
+    nxt.unlink(missing_ok=True)     # a choice left by a run that crashed doesn't count
     try:
-        proc = subprocess.Popen(cmd, cwd=str(src), env=env, stdout=subprocess.PIPE if log else None,
-                                stderr=subprocess.STDOUT if log else None)
-        if log:
-            for raw in proc.stdout:
-                log.write(raw)
-                sys.stdout.buffer.write(raw)
-            sys.stdout.flush()
-        return proc.wait()
+        while True:
+            proc = subprocess.Popen(cmd, cwd=str(src), env=env, stdout=subprocess.PIPE if log else None,
+                                    stderr=subprocess.STDOUT if log else None)
+            if log:
+                for raw in proc.stdout:
+                    log.write(raw)
+                    sys.stdout.buffer.write(raw)
+                sys.stdout.flush()
+            rc = proc.wait()
+            # the menu's Levels page leaves levels/next.txt and closes the game: start it again into the level
+            crashed = rc >= 0xC0000000 if WINDOWS else (rc < 0 or rc >= 128)
+            if crashed or not nxt.is_file():
+                return rc
     except KeyboardInterrupt:
         # Ctrl+C or the launcher closing the game reaches the game too: let it quit and pass its code on
         if proc is None:
@@ -400,9 +532,15 @@ def stamp_of(src, eboot_sha):
     return {"build": BUILD_VERSION, "patches": patches_id(), "eboot": eboot_sha, "system": os.name}
 
 
-def prepare(game, eboot, firmware, data):
+def prepare(game, eboot, firmware, data, with_levels=False):
     data = Path(data)
     root, title = check_copy(game)
+    if not eboot:
+        found = decrypted_beside(root)
+        if not found:
+            raise Wrong("eboot", "Falta o EBOOT descriptografado. No RPCS3: Utilities > Decrypt PS3 Binaries, "
+                                 "escolhendo PS3_GAME/USRDIR/EBOOT.BIN da pasta do jogo; o .elf fica ao lado dele.")
+        eboot = found
     eb = check_eboot(eboot)
     if firmware and not find_firmware(firmware):
         raise Wrong("firmware", "Não achei o firmware nessa pasta. Escolha a pasta dev_flash do RPCS3 "
@@ -420,6 +558,8 @@ def prepare(game, eboot, firmware, data):
     except (OSError, ValueError):
         have = None
     if have == want and (src / "build" / EXE).is_file():
+        if with_levels and not levels_list_ready(src):
+            levels(src, data)
         progress(1, "Already built")
         return 0
     # a build cut short must never look finished
@@ -439,6 +579,8 @@ def prepare(game, eboot, firmware, data):
         shutil.copy2(eb, dst)
     build(src, data)
     stamp_file.write_text(json.dumps(want), encoding="utf-8")
+    if with_levels:
+        levels(src, data, base=0.99, span=0.0)
     progress(1, "Pronto")
     return 0
 
@@ -468,12 +610,18 @@ def main(argv):
         if cmd == "build":
             build(pos[0] if pos else ".")
             return 0
+        if cmd == "get-rpcs3":
+            get_rpcs3()
+            return 0
+        if cmd == "levels":
+            levels(pos[0] if pos else ".")
+            return 0
         if cmd == "play":
             return play(pos[0] if pos else ".", firmware=o.get("firmware"), extra=pos[1:])
         if cmd == "prepare":
             if not o.get("data"):
                 raise Failed("Falta --data.")
-            return prepare(o.get("game"), o.get("eboot"), o.get("firmware"), o["data"])
+            return prepare(o.get("game"), o.get("eboot"), o.get("firmware"), o["data"], "--levels" in pos)
         if cmd == "start":
             data = Path(o.get("data") or os.environ.get("RECOMPLAUNCHER_DATA", ""))
             if not str(data):
