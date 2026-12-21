@@ -9,6 +9,29 @@ está disponível; o 2 e o 3 aparecem na central como "em breve".
 A coleção não traz nada do jogo. Você precisa do seu próprio disco (pasta JB), do
 `EBOOT.BIN` descriptografado e do firmware do PS3 instalado no RPCS3.
 
+## What the setup does
+
+This is what you agree to when you tick **Build the game on this PC** in RecompLauncher
+(or press Install / Build in the collection's own window). Nothing else runs.
+
+1. **Checks your copy.** The game folder must be your own LittleBigPlanet disc (BCUS98148 or
+   BCES00141) and the EBOOT must be one RPCS3 decrypted. Nothing is uploaded anywhere.
+2. **Downloads the source code** of [LittleBigRecomp](https://github.com/meandmydawgcoco-collab/LittleBigRecomp)
+   and its runtime [ps3recomp](https://github.com/sp00nznet/ps3recomp) with Git, at a fixed version,
+   and applies this collection's changes (the files in `games/lbp1/patches`).
+3. **Makes a Python environment just for this game** (`.venv` inside the game's folder) and installs
+   the libraries the EBOOT translator needs into it with pip. Your own Python is not touched.
+4. **Translates your EBOOT to C++ and compiles it** with build tools already on your PC. It does not
+   install compilers or anything else on your system: if a tool is missing, it stops and says which.
+   - Windows: Git, Python 3.10+, Visual Studio 2022 Build Tools (C++), LLVM (64-bit).
+   - Linux: git, python, clang, cmake, ninja, pkgconf, Vulkan headers, SDL2, glslang, FreeType, Fontconfig, curl.
+5. **Only if you tick "Community levels":** reads archive.org's copy of the game's level server
+   (2.65 GB, 15 to 30 minutes) to make the list for the Levels page.
+
+Everything it writes stays in the game's own folder: the source and the build, the Python
+environment, your saves, settings and shader caches. Removing the game in RecompLauncher removes all of it.
+It runs nothing in the background and changes no system settings.
+
 ## O que tem aqui
 
 ```

@@ -38,6 +38,28 @@ BUILD_VERSION = 1           # bump when what a build makes changes without the p
 GIT_ID = ["-c", "user.name=LittleBigPlanet Collection", "-c", "user.email=lbpcollection@localhost", "-c", "core.autocrlf=false"]
 
 
+def _english():
+    """RecompLauncher's players are everywhere: English there. Elsewhere, Portuguese for a Portuguese system."""
+    if os.environ.get("RECOMPLAUNCHER"):
+        return True
+    for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        v = os.environ.get(var)
+        if v:
+            return not v.lower().startswith("pt")
+    try:
+        import locale
+        return not (locale.getlocale()[0] or "").lower().startswith("pt")
+    except (ValueError, ImportError):
+        return True
+
+
+ENGLISH = _english()
+
+
+def T(pt, en):
+    return en if ENGLISH else pt
+
+
 class Wrong(Exception):
     """A file the player picked is wrong: (input id, reason)."""
 
@@ -86,27 +108,34 @@ def check_copy(path):
     """(root, title id) of a supported disc folder, or Wrong."""
     root = game_root(path) if path else None
     if not root:
-        raise Wrong("game", "Não achei PS3_GAME/PARAM.SFO. Escolha a pasta do jogo que contém PS3_GAME "
-                            "(uma .iso precisa ser extraída antes).")
+        raise Wrong("game", T("Não achei PS3_GAME/PARAM.SFO. Escolha a pasta do jogo que contém PS3_GAME "
+                              "(uma .iso precisa ser extraída antes).",
+                              "No PS3_GAME/PARAM.SFO here. Pick the game's folder, the one with PS3_GAME in it "
+                              "(extract an .iso first)."))
     info = read_sfo(root / "PS3_GAME" / "PARAM.SFO")
     title = info.get("TITLE_ID")
     if title not in GAME["title_ids"]:
-        raise Wrong("game", f"Esse disco é {title or 'desconhecido'}; o port aceita "
-                            f"{' ou '.join(GAME['title_ids'])} (LittleBigPlanet, EUA ou Europa).")
+        raise Wrong("game", T(f"Esse disco é {title or 'desconhecido'}; o port aceita "
+                              f"{' ou '.join(GAME['title_ids'])} (LittleBigPlanet, EUA ou Europa).",
+                              f"This disc is {title or 'unknown'}; the port takes "
+                              f"{' or '.join(GAME['title_ids'])} (LittleBigPlanet, US or Europe)."))
     return root, title
 
 
 def check_eboot(path):
     p = Path(path) if path else None
     if not p or not p.is_file():
-        raise Wrong("eboot", "Escolha o EBOOT.elf que o RPCS3 gerou em Utilities > Decrypt PS3 Binaries.")
+        raise Wrong("eboot", T("Escolha o EBOOT.elf que o RPCS3 gerou em Utilities > Decrypt PS3 Binaries.",
+                               "Pick the EBOOT.elf RPCS3 made with Utilities > Decrypt PS3 Binaries."))
     with p.open("rb") as f:
         magic = f.read(4)
     if magic.startswith(b"SCE"):
-        raise Wrong("eboot", "Esse EBOOT ainda está criptografado. No RPCS3: Utilities > Decrypt PS3 Binaries, "
-                             "e escolha o .elf que ele gera.")
+        raise Wrong("eboot", T("Esse EBOOT ainda está criptografado. No RPCS3: Utilities > Decrypt PS3 Binaries, "
+                               "e escolha o .elf que ele gera.",
+                               "This EBOOT is still encrypted. In RPCS3: Utilities > Decrypt PS3 Binaries, "
+                               "then pick the .elf it makes."))
     if magic != b"\x7fELF":
-        raise Wrong("eboot", "Isso não é um EBOOT descriptografado (.elf).")
+        raise Wrong("eboot", T("Isso não é um EBOOT descriptografado (.elf).", "That isn't a decrypted EBOOT (.elf)."))
     return p
 
 
@@ -198,7 +227,8 @@ def make_link(link, target):
         if link.is_dir() and not any(link.iterdir()):
             link.rmdir()
         else:
-            raise Failed(f"{link} é uma pasta de verdade, não um atalho; mova-a antes.")
+            raise Failed(T(f"{link} é uma pasta de verdade, não um atalho; mova-a antes.",
+                           f"{link} is a real folder, not a link; move it away first."))
     link.parent.mkdir(parents=True, exist_ok=True)
     if WINDOWS:
         import _winapi
@@ -237,7 +267,8 @@ def run(cmd, cwd=None, env=None, on_line=None, check=True):
             on_line(line)
     rc = proc.wait()
     if check and rc != 0:
-        raise Failed(f"{Path(str(cmd[0])).name} parou com o código {rc}.")
+        raise Failed(T(f"{Path(str(cmd[0])).name} parou com o código {rc} (o motivo está nas linhas acima).",
+                       f"{Path(str(cmd[0])).name} stopped with code {rc} (the lines above say why)."))
     return rc
 
 
@@ -253,18 +284,19 @@ def setup(dest, on_progress=None):
     dest = Path(dest)
     step = on_progress or (lambda f, t: progress(f, t))
     if need(["git"]):
-        raise Failed("Falta o Git. Instale o Git e tente de novo.")
+        raise Failed(T("Falta o Git. Instale o Git e tente de novo.",
+                       "Missing: Git. Install it (https://git-scm.com) and try again."))
     if dest.exists() and any(dest.iterdir()):
-        raise Failed(f"{dest} já existe e não está vazia.")
+        raise Failed(T(f"{dest} já existe e não está vazia.", f"{dest} already exists and isn't empty."))
     dest.parent.mkdir(parents=True, exist_ok=True)
-    step(0.02, "Baixando o LittleBigRecomp")
+    step(0.02, T("Baixando o LittleBigRecomp", "Downloading LittleBigRecomp's source code"))
     run(["git", "clone", "--filter=blob:none", GAME["upstream"], dest])
-    step(0.06, "Baixando o runtime ps3recomp")
+    step(0.06, T("Baixando o runtime ps3recomp", "Downloading the ps3recomp runtime"))
     run(["git", "-C", dest, "checkout", "-q", "-B", "lbphub", GAME["upstream_base"]])
     if run(["git", "-C", dest, "submodule", "update", "--init", "--filter=blob:none", "ps3recomp"], check=False):
         run(["git", "-C", dest, "submodule", "update", "--init", "ps3recomp"])
     apply_patches(dest)
-    step(0.1, "Mudanças da coleção aplicadas")
+    step(0.1, T("Mudanças da coleção aplicadas", "The collection's changes are applied"))
 
 
 def apply_patches(src):
@@ -346,13 +378,16 @@ def toolchain_missing():
         miss = need(["git"])
         llvm, llvm_32 = find_llvm()
         if not llvm:
-            miss.append("LLVM de 64 bits (a de " + llvm_32 + " é de 32: winget uninstall LLVM.LLVM e "
-                        "winget install LLVM.LLVM --architecture x64)" if llvm_32 else
+            miss.append(T("LLVM de 64 bits (a de " + llvm_32 + " é de 32: winget uninstall LLVM.LLVM e "
+                          "winget install LLVM.LLVM --architecture x64)",
+                          "64-bit LLVM (the one in " + llvm_32 + " is 32-bit: winget uninstall LLVM.LLVM, then "
+                          "winget install LLVM.LLVM --architecture x64)") if llvm_32 else
                         "LLVM (winget install LLVM.LLVM --architecture x64)")
         vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
             "Microsoft Visual Studio/Installer/vswhere.exe"
         if not vswhere.is_file():
-            miss.append("Visual Studio 2022 Build Tools com o workload de C++")
+            miss.append(T("Visual Studio 2022 Build Tools com o workload de C++",
+                          "Visual Studio 2022 Build Tools with the C++ workload"))
         return miss
     return need(["git", "clang", "clang++", "cmake", "ninja", "pkg-config", "glslangValidator"])
 
@@ -361,15 +396,16 @@ def build(src, data=None, on_progress=None):
     src = Path(src)
     step = on_progress or (lambda f, t: progress(f, t))
     if not (src / "game" / "EBOOT.elf").is_file():
-        raise Failed("Falta game/EBOOT.elf (o EBOOT descriptografado).")
+        raise Failed(T("Falta game/EBOOT.elf (o EBOOT descriptografado).", "Missing game/EBOOT.elf (the decrypted EBOOT)."))
     miss = toolchain_missing()
     if miss:
         if WINDOWS:
-            raise Failed("Faltam ferramentas para compilar: " + "; ".join(miss) +
-                         ". Instale-as (veja o README do LittleBigPlanet Collection) e tente de novo.")
-        raise Failed("Faltam ferramentas para compilar: " + ", ".join(miss) + ". No CachyOS/Arch: sudo pacman -S "
-                     "--needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat "
-                     "glslang freetype2 fontconfig")
+            raise Failed(T("Faltam ferramentas para compilar: ", "Missing build tools: ") + "; ".join(miss) +
+                         T(". Instale-as (veja o README do LittleBigPlanet Collection) e tente de novo.",
+                           ". Install them (the LittleBigPlanet Collection README lists them) and try again."))
+        raise Failed(T("Faltam ferramentas para compilar: ", "Missing build tools: ") + ", ".join(miss) +
+                     T(". No CachyOS/Arch: ", ". On Arch/CachyOS: ") + "sudo pacman -S --needed clang cmake ninja python "
+                     "pkgconf vulkan-headers vulkan-icd-loader sdl2-compat glslang freetype2 fontconfig curl")
     env = build_env(data)
     if WINDOWS:
         env["LBP_LLVM_BIN"] = find_llvm()[0]      # tools\win-env.bat uses this one
@@ -378,20 +414,29 @@ def build(src, data=None, on_progress=None):
     def track(line):
         m = ninja.match(line)
         if m and int(m.group(2)):
-            step(0.4 + 0.58 * int(m.group(1)) / int(m.group(2)), f"Compilando {m.group(1)}/{m.group(2)}")
+            step(0.4 + 0.58 * int(m.group(1)) / int(m.group(2)),
+                 T(f"Compilando {m.group(1)}/{m.group(2)}", f"Compiling {m.group(1)}/{m.group(2)}"))
         elif "lift" in line.lower() and "progress" not in line:
-            step(0.3, "Traduzindo o EBOOT para C++")
+            step(0.3, T("Traduzindo o EBOOT para C++", "Translating the EBOOT to C++"))
 
-    step(0.25, "Traduzindo o EBOOT e compilando (alguns minutos)")
+    step(0.25, T("Traduzindo o EBOOT e compilando (alguns minutos)", "Translating the EBOOT and compiling (a few minutes)"))
     if WINDOWS:
-        py = sys.executable
-        run([py, "-m", "pip", "install", "-q", "-r", "ps3recomp/requirements.txt"], cwd=src, env=env)
+        # the translator's Python libraries go in the game's own .venv, as tools/build-linux.sh does on Linux:
+        # never into the PC's own Python (that failed with code 1 for Store or all-users Pythons)
+        venv = src / ".venv"
+        py = venv / "Scripts" / "python.exe"
+        if not py.is_file():
+            step(0.22, T("Criando o ambiente de Python do jogo", "Making the game's own Python environment"))
+            run([sys.executable, "-m", "venv", venv], cwd=src, env=env)
+        run([py, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", "ps3recomp/requirements.txt"],
+            cwd=src, env=env)
         run([py, "tools/relift.py"], cwd=src, env=env, on_line=track)
         run(["cmd", "/c", r"tools\build.bat"], cwd=src, env=env, on_line=track)
     else:
         run(["bash", "tools/build-linux.sh"], cwd=src, env=env, on_line=track)
     if not (src / "build" / EXE).is_file():
-        raise Failed("A compilação terminou sem gerar o executável. Veja as mensagens acima.")
+        raise Failed(T("A compilação terminou sem gerar o executável. Veja as mensagens acima.",
+                       "The build ended without making the game. The lines above say why."))
 
 
 # ------------------------------------------------------------------- RPCS3 ---
@@ -434,15 +479,17 @@ def get_rpcs3():
     """The newest official RPCS3 AppImage from its GitHub releases, checked against GitHub's SHA-256."""
     import urllib.request
     if WINDOWS:
-        raise Failed(f"No Windows o RPCS3 vem em .7z: baixe em {RPCS3_DOWNLOAD_PAGE} e extraia numa pasta rpcs3.")
+        raise Failed(T(f"No Windows o RPCS3 vem em .7z: baixe em {RPCS3_DOWNLOAD_PAGE} e extraia numa pasta rpcs3.",
+                       f"On Windows RPCS3 comes as a .7z: get it from {RPCS3_DOWNLOAD_PAGE} and extract it to a folder named rpcs3."))
     head = {"User-Agent": "LittleBigPlanet-Collection", "Accept": "application/vnd.github+json"}
-    progress(0.02, "Procurando a versão mais nova do RPCS3")
+    progress(0.02, T("Procurando a versão mais nova do RPCS3", "Looking for RPCS3's newest build"))
     with urllib.request.urlopen(urllib.request.Request(RPCS3_RELEASES, headers=head), timeout=30) as r:
         rel = json.load(r)
     asset = next((a for a in rel.get("assets", []) if a["name"].endswith(".AppImage")
                   and ("linux64" in a["name"] or "x86_64" in a["name"])), None)
     if not asset:
-        raise Failed("O release mais novo do RPCS3 não tem um AppImage para x86_64.")
+        raise Failed(T("O release mais novo do RPCS3 não tem um AppImage para x86_64.",
+                       "RPCS3's newest release has no x86_64 AppImage."))
     want = (asset.get("digest") or "").removeprefix("sha256:")
     RPCS3_HOME.mkdir(parents=True, exist_ok=True)
     part = RPCS3_HOME / "rpcs3.AppImage.part"
@@ -456,13 +503,15 @@ def get_rpcs3():
             done += len(chunk)
             if total and done - last > (4 << 20):
                 last = done
-                progress(0.05 + 0.9 * done / total, f"Baixando o RPCS3: {done >> 20} de {total >> 20} MB")
+                progress(0.05 + 0.9 * done / total, T(f"Baixando o RPCS3: {done >> 20} de {total >> 20} MB",
+                                                      f"Downloading RPCS3: {done >> 20} of {total >> 20} MB"))
     if want and h.hexdigest() != want:
         part.unlink(missing_ok=True)
-        raise Failed("O download do RPCS3 veio diferente do que o GitHub publicou; nada foi instalado. Tente de novo.")
+        raise Failed(T("O download do RPCS3 veio diferente do que o GitHub publicou; nada foi instalado. Tente de novo.",
+                       "The RPCS3 download didn't match what GitHub published; nothing was installed. Try again."))
     part.chmod(0o755)
     part.replace(RPCS3_HOME / "rpcs3.AppImage")
-    progress(1, f"RPCS3 {asset['name']} instalado")
+    progress(1, T(f"RPCS3 {asset['name']} instalado", f"RPCS3 {asset['name']} installed"))
 
 
 # ------------------------------------------------------- community levels ---
@@ -479,7 +528,7 @@ def levels(src, data=None, base=0.0, span=1.0):
     lv = src / "levels"
     lv.mkdir(parents=True, exist_ok=True)
     if levels_list_ready(src) and not (lv / "levels.db").exists():
-        progress(base + span, "A lista de níveis já está pronta")
+        progress(base + span, T("A lista de níveis já está pronta", "The level list is ready already"))
         return
     env = build_env(data)
     piece = re.compile(r"^(\d+) of (\d+) levels (\d+)")
@@ -488,17 +537,22 @@ def levels(src, data=None, base=0.0, span=1.0):
         m = piece.match(line)
         if m and int(m.group(2)):
             progress(base + span * 0.9 * int(m.group(1)) / int(m.group(2)),
-                     f"Lendo o servidor de níveis: {m.group(1)} de {m.group(2)} partes, {m.group(3)} níveis")
+                     T(f"Lendo o servidor de níveis: {m.group(1)} de {m.group(2)} partes, {m.group(3)} níveis",
+                       f"Reading the level server: {m.group(1)} of {m.group(2)} pieces, {m.group(3)} levels"))
 
-    progress(base, "Lendo o servidor de níveis no archive.org (15 a 30 minutos)")
+    progress(base, T("Lendo o servidor de níveis no archive.org (15 a 30 minutos)",
+                     "Reading archive.org's copy of the level server (15 to 30 minutes)"))
     run([sys.executable, "tools/levels_fetch.py", lv / "levels.db"], cwd=src, env=env, on_line=track)
-    progress(base + span * 0.92, "Escrevendo a lista dos níveis que o disco abre")
+    progress(base + span * 0.92, T("Escrevendo a lista dos níveis que o disco abre",
+                                   "Writing the list of levels this disc can open"))
     run([sys.executable, "tools/levels_list.py", lv / "levels.db", lv / "list.tsv", "800"], cwd=src, env=env)
     if not levels_list_ready(src):
-        raise Failed("A lista de níveis não foi escrita (a linha acima diz por quê).")
+        raise Failed(T("A lista de níveis não foi escrita (a linha acima diz por quê).",
+                       "The level list wasn't written (the line above says why)."))
     (lv / "levels.db").unlink(missing_ok=True)
     n = sum(1 for _ in (lv / "list.tsv").open(encoding="utf-8"))
-    progress(base + span, f"{n} níveis da comunidade prontos: no jogo, F1 > Levels")
+    progress(base + span, T(f"{n} níveis da comunidade prontos: no jogo, F1 > Levels",
+                            f"{n} community levels ready: in the game, F1 > Levels"))
 
 
 # -------------------------------------------------------------------- play ---
@@ -516,15 +570,17 @@ def play(src, vfs=None, firmware=None, data=None, copy=None, extra=()):
     elif not (vfs / "PS3_GAME").exists():
         disc = src / "disc" / "PS3_GAME"
         if not disc.is_dir():
-            raise Failed("O disco não está ligado: escolha a pasta do jogo.")
+            raise Failed(T("O disco não está ligado: escolha a pasta do jogo.", "The disc isn't linked: pick the game's folder."))
         make_link(vfs / "PS3_GAME", disc)
     flash = find_firmware(firmware)
     if not flash:
-        raise Failed("Não achei o firmware do PS3. Instale-o no RPCS3 (File > Install Firmware) "
-                     "ou escolha a pasta dev_flash.")
+        raise Failed(T("Não achei o firmware do PS3. Instale-o no RPCS3 (File > Install Firmware) "
+                       "ou escolha a pasta dev_flash.",
+                       "The PS3 firmware isn't here. Install it in RPCS3 (File > Install Firmware) "
+                       "or pick its dev_flash folder in the game's setup."))
     exe = src / "build" / EXE
     if not exe.is_file():
-        raise Failed("O jogo ainda não foi compilado.")
+        raise Failed(T("O jogo ainda não foi compilado.", "The game isn't built yet: run its setup."))
     env = build_env(data)
     env["PS3_VFS_ROOT"] = str(vfs)
     env["PS3_DEV_FLASH"] = flash
@@ -533,6 +589,7 @@ def play(src, vfs=None, firmware=None, data=None, copy=None, extra=()):
     if data:
         d = Path(data)
         env["LBP_SETTINGS"] = str(d / "settings.ini")
+        fps_back_to_30(d)
         env.setdefault("__GL_SHADER_DISK_CACHE_PATH", str(d / "cache" / "nvidia"))
         env.setdefault("MESA_SHADER_CACHE_DIR", str(d / "cache" / "mesa"))
         (d / "cache" / "nvidia").mkdir(parents=True, exist_ok=True)
@@ -582,6 +639,21 @@ def play(src, vfs=None, firmware=None, data=None, copy=None, extra=()):
             log.close()
 
 
+def fps_back_to_30(data):
+    """v0.1.0 to v0.2.0 offered 60 FPS and no limit in RecompLauncher's settings, and the game runs its clock
+    per frame, so it ran fast. Put those players back at 30, once; what they pick in F1 after that stays."""
+    ini, mark = Path(data) / "settings.ini", Path(data) / ".fps-30"
+    if mark.exists() or not ini.is_file():
+        return
+    try:
+        lines = ini.read_text(encoding="utf-8").splitlines()
+        out = [("fps_limit = 30" if line.split("=", 1)[0].strip() == "fps_limit" else line) for line in lines]
+        ini.write_text("\n".join(out) + "\n", encoding="utf-8")
+        mark.write_text("1", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def applied_patches(src):
     f = Path(src) / ".lbphub-patches"
     return f.read_text(encoding="utf-8").strip() if f.is_file() else ""
@@ -609,7 +681,8 @@ def reachable_root(root, data):
     mark = copy / ".copied-from"
     stamp = f"{root.resolve()}|{sfo.stat().st_mtime_ns}|{sfo.stat().st_size}"
     if not (mark.is_file() and mark.read_text(encoding="utf-8") == stamp):
-        progress(0.01, "O Windows não deixa ligar essa pasta: copiando o PS3_GAME (alguns GB)")
+        progress(0.01, T("O Windows não deixa ligar essa pasta: copiando o PS3_GAME (alguns GB)",
+                         "Windows can't link to this folder: copying PS3_GAME instead (a few GB)"))
         if copy.exists():
             shutil.rmtree(copy)
         shutil.copytree(root / "PS3_GAME", copy / "PS3_GAME")
@@ -623,22 +696,33 @@ def stamp_of(src, eboot_sha):
     return {"build": BUILD_VERSION, "patches": patches_id(), "eboot": eboot_sha, "system": os.name}
 
 
-def prepare(game, eboot, firmware, data, with_levels=False):
+def prepare(game, eboot, firmware, data, with_levels=False, accepted=True):
     data = Path(data)
+    if not accepted:
+        raise Failed(T("A preparação baixa o código do LittleBigRecomp, cria um ambiente de Python só do jogo e "
+                       "compila no seu PC. Marque a caixa na tela de configuração para continuar.",
+                       "The setup downloads LittleBigRecomp's source code, makes a Python environment just for "
+                       "this game and compiles it on your PC. Tick the box on the setup screen to go on."))
     root, title = check_copy(game)
     if not eboot:
         found = decrypted_beside(root)
         if not found:
-            raise Wrong("eboot", "Falta o EBOOT descriptografado. No RPCS3: Utilities > Decrypt PS3 Binaries, "
-                                 "escolhendo PS3_GAME/USRDIR/EBOOT.BIN da pasta do jogo; o .elf fica ao lado dele.")
+            raise Wrong("eboot", T("Falta o EBOOT descriptografado. No RPCS3: Utilities > Decrypt PS3 Binaries, "
+                                   "escolhendo PS3_GAME/USRDIR/EBOOT.BIN da pasta do jogo; o .elf fica ao lado dele.",
+                                   "The decrypted EBOOT is missing. In RPCS3: Utilities > Decrypt PS3 Binaries, "
+                                   "pick PS3_GAME/USRDIR/EBOOT.BIN in the game's folder; the .elf lands beside it."))
         eboot = found
     eb = check_eboot(eboot)
     if firmware and not find_firmware(firmware):
-        raise Wrong("firmware", "Não achei o firmware nessa pasta. Escolha a pasta dev_flash do RPCS3 "
-                                "(ou a pasta do RPCS3), depois de instalar o firmware nele.")
+        raise Wrong("firmware", T("Não achei o firmware nessa pasta. Escolha a pasta dev_flash do RPCS3 "
+                                  "(ou a pasta do RPCS3), depois de instalar o firmware nele.",
+                                  "No firmware in that folder. Pick RPCS3's dev_flash folder (or RPCS3's own "
+                                  "folder) after installing the firmware in it."))
     if not find_firmware(firmware):
-        say("Aviso: o firmware do PS3 não foi encontrado. Instale-o no RPCS3 (File > Install Firmware) "
-            "antes de jogar, ou escolha a pasta dev_flash na configuração do jogo.")
+        say(T("Aviso: o firmware do PS3 não foi encontrado. Instale-o no RPCS3 (File > Install Firmware) "
+              "antes de jogar, ou escolha a pasta dev_flash na configuração do jogo.",
+              "Note: the PS3 firmware wasn't found. Install it in RPCS3 (File > Install Firmware) "
+              "before playing, or pick its dev_flash folder in the game's setup."))
     src, vfs = data / "src", data / "hdd"
     stamp_file = data / "build.json"
     eb_sha = sha1_file(eb)
@@ -657,13 +741,13 @@ def prepare(game, eboot, firmware, data, with_levels=False):
         return 0
     # a build cut short must never look finished
     stamp_file.unlink(missing_ok=True)
-    progress(0.01, f"Preparando {GAME['name']} ({title})")
+    progress(0.01, T(f"Preparando {GAME['name']} ({title})", f"Setting up {GAME['name']} ({title})"))
     if not (src / ".git").exists():
         if src.exists():
             shutil.rmtree(src)
         setup(src)
     elif applied_patches(src) != patches_id():
-        progress(0.08, "Atualizando as mudanças da coleção")
+        progress(0.08, T("Atualizando as mudanças da coleção", "Updating the collection's changes"))
         apply_patches(src)
     make_link(src / "disc", root)       # the build checks disc/PS3_GAME too
     dst = src / "game" / "EBOOT.elf"
@@ -674,7 +758,7 @@ def prepare(game, eboot, firmware, data, with_levels=False):
     stamp_file.write_text(json.dumps(want), encoding="utf-8")
     if with_levels:
         levels(src, data, base=0.99, span=0.0)
-    progress(1, "Pronto")
+    progress(1, T("Pronto", "Done"))
     return 0
 
 
@@ -713,12 +797,13 @@ def main(argv):
             return play(pos[0] if pos else ".", firmware=o.get("firmware"), extra=pos[1:])
         if cmd == "prepare":
             if not o.get("data"):
-                raise Failed("Falta --data.")
-            return prepare(o.get("game"), o.get("eboot"), o.get("firmware"), o["data"], "--levels" in pos)
+                raise Failed(T("Falta --data.", "Missing --data."))
+            accepted = "--accept-setup" in pos or not os.environ.get("RECOMPLAUNCHER")
+            return prepare(o.get("game"), o.get("eboot"), o.get("firmware"), o["data"], "--levels" in pos, accepted)
         if cmd == "start":
             data = Path(o.get("data") or os.environ.get("RECOMPLAUNCHER_DATA", ""))
             if not str(data):
-                raise Failed("Falta --data.")
+                raise Failed(T("Falta --data.", "Missing --data."))
             return play(data / "src", vfs=data / "hdd", firmware=o.get("firmware"), data=data,
                         copy=o.get("game"), extra=pos)
         print(__doc__)
