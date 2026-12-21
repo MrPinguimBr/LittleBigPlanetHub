@@ -265,6 +265,10 @@ def apply_patches(src):
     ps = src / "ps3recomp"
     for repo, base in ((ps, GAME["ps3recomp_base"]), (src, GAME["upstream_base"])):
         run(["git", "-C", repo, "am", "--abort"], check=False)
+        # a copy made by an older release doesn't have the commit a newer one pins yet
+        if subprocess.run(["git", "-C", str(repo), "cat-file", "-e", base + "^{commit}"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            run(["git", "-C", repo, "fetch", "-q", "origin"])
         run(["git", "-C", repo, *GIT_ID, "checkout", "-q", "-f", "-B", "lbphub", base])
     run(["git", "-C", ps, *GIT_ID, "am", "-q", *sorted((HERE / "patches" / "ps3recomp").glob("*.patch"))])
     run(["git", "-C", src, *GIT_ID, "am", "-q", *sorted((HERE / "patches" / "lbr").glob("*.patch"))])
@@ -283,15 +287,64 @@ def build_env(data=None):
     return env
 
 
+def is_x64_exe(path):
+    """A Windows program built for 64-bit x86 (its PE header says machine 0x8664)."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+        at = struct.unpack_from("<I", head, 0x3C)[0]
+        return head[at:at + 4] == b"PE\0\0" and struct.unpack_from("<H", head, at + 4)[0] == 0x8664
+    except (OSError, struct.error):
+        return False
+
+
+def find_llvm():
+    """LLVM's own 64-bit clang-cl, wherever it's installed; never the copy inside Visual Studio
+    (VS 2019's is 32-bit and the build comes out 32-bit and fails to link: upstream's issue #12)."""
+    cands = []
+    if os.environ.get("LBP_LLVM_BIN"):
+        cands.append(Path(os.environ["LBP_LLVM_BIN"]))
+    try:
+        import winreg
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\LLVM\LLVM", 0, winreg.KEY_READ | view) as k:
+                    cands.append(Path(winreg.QueryValueEx(k, "")[0]) / "bin")
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        if os.environ.get(var):
+            cands.append(Path(os.environ[var]) / "LLVM" / "bin")
+    if os.environ.get("LOCALAPPDATA"):
+        cands.append(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "LLVM" / "bin")
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if d:
+            cands.append(Path(d))
+    seen_32 = None
+    for d in cands:
+        exe = d / "clang-cl.exe"
+        if "microsoft visual studio" in str(d).lower() or not exe.is_file():
+            continue
+        if is_x64_exe(exe):
+            return str(d), None
+        seen_32 = seen_32 or str(d)
+    return None, seen_32
+
+
 def toolchain_missing():
     if WINDOWS:
-        miss = need(["git", "cmake", "ninja"])
-        if not shutil.which("clang-cl") and not Path(r"C:\Program Files\LLVM\bin\clang-cl.exe").is_file():
-            miss.append("LLVM (clang-cl)")
+        miss = need(["git"])
+        llvm, llvm_32 = find_llvm()
+        if not llvm:
+            miss.append("LLVM de 64 bits (a de " + llvm_32 + " é de 32: winget uninstall LLVM.LLVM e "
+                        "winget install LLVM.LLVM --architecture x64)" if llvm_32 else
+                        "LLVM (winget install LLVM.LLVM --architecture x64)")
         vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
             "Microsoft Visual Studio/Installer/vswhere.exe"
         if not vswhere.is_file():
-            miss.append("Visual Studio 2022 Build Tools (C++)")
+            miss.append("Visual Studio 2022 Build Tools com o workload de C++")
         return miss
     return need(["git", "clang", "clang++", "cmake", "ninja", "pkg-config", "glslangValidator"])
 
@@ -304,12 +357,14 @@ def build(src, data=None, on_progress=None):
     miss = toolchain_missing()
     if miss:
         if WINDOWS:
-            raise Failed("Faltam ferramentas para compilar: " + ", ".join(miss) +
+            raise Failed("Faltam ferramentas para compilar: " + "; ".join(miss) +
                          ". Instale-as (veja o README do LittleBigPlanet Collection) e tente de novo.")
         raise Failed("Faltam ferramentas para compilar: " + ", ".join(miss) + ". No CachyOS/Arch: sudo pacman -S "
                      "--needed clang cmake ninja python pkgconf vulkan-headers vulkan-icd-loader sdl2-compat "
                      "glslang freetype2 fontconfig")
     env = build_env(data)
+    if WINDOWS:
+        env["LBP_LLVM_BIN"] = find_llvm()[0]      # tools\win-env.bat uses this one
     ninja = re.compile(r"^\[(\d+)/(\d+)\]")
 
     def track(line):
@@ -446,6 +501,8 @@ def play(src, vfs=None, firmware=None, data=None, copy=None, extra=()):
     vfs = Path(vfs) if vfs else src / "hdd"
     if copy:
         root, _title = check_copy(copy)
+        if data:
+            root = reachable_root(root, data)
         link_copy(vfs, root)
         make_link(src / "disc", root)
     elif not (vfs / "PS3_GAME").exists():
@@ -526,6 +583,32 @@ def link_copy(vfs, root):
     make_link(Path(vfs) / "PS3_GAME", Path(root) / "PS3_GAME")
 
 
+def reachable_root(root, data):
+    """The disc folder to link to. A Windows junction can't point at a network or some removable drives
+    ("local volumes are required", upstream's issue #12): then PS3_GAME is copied once into <data>/disc."""
+    root = Path(root)
+    if not WINDOWS:
+        return root
+    probe = Path(data) / ".linktest"
+    try:
+        make_link(probe, root)
+        os.rmdir(probe)
+        return root
+    except (OSError, Failed):
+        pass
+    copy = Path(data) / "disc"
+    sfo = root / "PS3_GAME" / "PARAM.SFO"
+    mark = copy / ".copied-from"
+    stamp = f"{root.resolve()}|{sfo.stat().st_mtime_ns}|{sfo.stat().st_size}"
+    if not (mark.is_file() and mark.read_text(encoding="utf-8") == stamp):
+        progress(0.01, "O Windows não deixa ligar essa pasta: copiando o PS3_GAME (alguns GB)")
+        if copy.exists():
+            shutil.rmtree(copy)
+        shutil.copytree(root / "PS3_GAME", copy / "PS3_GAME")
+        mark.write_text(stamp, encoding="utf-8")
+    return copy
+
+
 # -------------------------------------------------- RecompLauncher's steps ---
 
 def stamp_of(src, eboot_sha):
@@ -552,6 +635,8 @@ def prepare(game, eboot, firmware, data, with_levels=False):
     stamp_file = data / "build.json"
     eb_sha = sha1_file(eb)
     want = stamp_of(src, eb_sha)
+    data.mkdir(parents=True, exist_ok=True)
+    root = reachable_root(root, data)
     link_copy(vfs, root)
     try:
         have = json.loads(stamp_file.read_text(encoding="utf-8"))
