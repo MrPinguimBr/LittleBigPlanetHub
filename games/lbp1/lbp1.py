@@ -174,8 +174,16 @@ def find_firmware(picked=None):
 
 
 def is_link(p):
+    """A symlink, or a Windows junction (Path.is_junction only exists from Python 3.12)."""
     p = Path(p)
-    return p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction())
+    if p.is_symlink():
+        return True
+    if WINDOWS:
+        try:
+            return bool(os.lstat(p).st_file_attributes & 0x400)    # FILE_ATTRIBUTE_REPARSE_POINT
+        except OSError:
+            return False
+    return False
 
 
 def make_link(link, target):

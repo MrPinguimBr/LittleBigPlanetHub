@@ -488,7 +488,10 @@ def restore(g, d, arc):
                 shutil.move(str(p), str(aside / n))
         tmp = d / "hdd" / f".lbphub-restore-{os.getpid()}"
         tmp.mkdir(parents=True, exist_ok=True)
-        tf.extractall(tmp, filter="data")
+        try:
+            tf.extractall(tmp, filter="data")
+        except TypeError:       # Python before 3.12: the members were already checked above
+            tf.extractall(tmp)
     for src, dst in ((tmp / "savedata", sd), (tmp / "output", out)):
         if src.exists():
             dst.parent.mkdir(parents=True, exist_ok=True)
