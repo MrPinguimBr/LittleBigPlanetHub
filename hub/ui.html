@@ -21,19 +21,21 @@ body{background:var(--kraft);color:var(--ink);font:15px/1.5 var(--body);
   background-size:7px 7px,11px 11px;background-position:0 0,3px 4px}
 button,input{font:inherit;color:inherit}
 :focus-visible{outline:3px solid var(--thread);outline-offset:2px;border-radius:6px}
-.app{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:100vh}
+.app{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:100vh}
 
 /* the shelf */
 aside{padding:26px 18px;border-right:2px dashed var(--line);display:flex;flex-direction:column;gap:22px}
 .mark{display:flex;align-items:center;gap:10px;font:800 20px/1 var(--round)}
 .mark img{flex:none;display:block}
-.shelf{display:grid;gap:12px}
+.shelf{display:grid;gap:14px}
 .tag{position:relative;display:block;width:100%;text-align:left;border:0;background:var(--paper);
-  padding:12px 14px 12px 34px;cursor:pointer;border-radius:4px 10px 10px 4px;
+  padding:14px 16px 12px 38px;cursor:pointer;border-radius:4px 12px 12px 4px;
   clip-path:polygon(18px 0,100% 0,100% 100%,18px 100%,0 50%);box-shadow:0 2px 0 var(--kraft-dark)}
 .tag::before{content:"";position:absolute;left:12px;top:50%;width:9px;height:9px;margin-top:-4.5px;border-radius:50%;
   background:var(--kraft);box-shadow:inset 0 1px 2px rgba(0,0,0,.25)}
 .tag b{display:block;font:700 16px/1.2 var(--round)}
+.tag img{display:block;width:100%;max-width:210px;height:86px;object-fit:contain;object-position:left center;margin-bottom:6px}
+.tag:disabled img{filter:saturate(.35)}
 .tag small{color:var(--ink-soft)}
 .tag[aria-current="true"]{background:#fff8e6;box-shadow:0 2px 0 var(--kraft-dark),inset 4px 0 0 var(--thread)}
 .tag:disabled{cursor:default;opacity:.6;background:var(--paper-2)}
@@ -118,7 +120,7 @@ pre{margin:0;min-height:3em;max-height:260px;overflow:auto;white-space:pre-wrap;
 @media (max-width:900px){
   .app{grid-template-columns:minmax(0,1fr)}
   aside{min-width:0;border-right:0;border-bottom:2px dashed var(--line);padding:18px}
-  .shelf{grid-auto-flow:column;grid-auto-columns:minmax(200px,1fr);overflow-x:auto}
+  .shelf{grid-auto-flow:column;grid-auto-columns:minmax(230px,1fr);overflow-x:auto}
   .foot{display:none}
   .cols{grid-template-columns:1fr}
   .label{transform:none}
@@ -207,7 +209,7 @@ function library() {
     const line = !ok ? (g.status === "em_progresso" ? t("Trabalho em progresso", "Work in progress") : t("Chega em breve", "Coming soon")) : g.playing ? t("Jogando agora", "Playing now") : g.next === "play" ? t("Pronto para jogar", "Ready to play") : t("Falta configurar", "Needs setting up");
     box.append(h("button", {class: "tag", disabled: !ok, "aria-current": g.id === sel ? "true" : "false",
                             onclick: () => { sel = g.id; lastSig = ""; render(); }},
-      h("b", {}, g.name), h("small", {}, line)));
+      h("img", {src: `/logos/${g.id}.png`, alt: g.name, onerror: null}), h("small", {}, line)));
   }
 }
 

@@ -558,6 +558,12 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(html)
             return
+        if url.path.startswith("/logos/") and url.path.endswith(".png"):
+            gid = url.path[len("/logos/"):-len(".png")]
+            f = HUB / "logos" / f"{gid}.png"
+            if gid in {g["id"] for g in game_defs()} and f.is_file():
+                return self.send(200, f.read_bytes(), "image/png")
+            return self.send(404, {"error": "não encontrado"})
         if url.path in ("/icon.png", "/favicon.png", "/favicon.ico"):
             f = HUB / ("icon.png" if url.path == "/icon.png" else "favicon.png")
             return self.send(200, f.read_bytes(), "image/png")
