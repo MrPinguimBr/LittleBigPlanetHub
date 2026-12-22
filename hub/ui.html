@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LittleBigPlanet Collection</title>
+<link rel="icon" type="image/png" href="/favicon.png">
 <style>
 :root{
   --kraft:#d9c39b; --kraft-dark:#c4aa7c; --paper:#f4ebd9; --paper-2:#ece0c8;
@@ -25,7 +26,7 @@ button,input{font:inherit;color:inherit}
 /* the shelf */
 aside{padding:26px 18px;border-right:2px dashed var(--line);display:flex;flex-direction:column;gap:22px}
 .mark{display:flex;align-items:center;gap:10px;font:800 20px/1 var(--round)}
-.mark svg{flex:none}
+.mark img{flex:none;display:block}
 .shelf{display:grid;gap:12px}
 .tag{position:relative;display:block;width:100%;text-align:left;border:0;background:var(--paper);
   padding:12px 14px 12px 34px;cursor:pointer;border-radius:4px 10px 10px 4px;
@@ -128,12 +129,7 @@ pre{margin:0;min-height:3em;max-height:260px;overflow:auto;white-space:pre-wrap;
 <div class="app">
   <aside>
     <div class="mark">
-      <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
-        <rect x="3" y="7" width="28" height="22" rx="3" fill="#f4ebd9" stroke="#2a2620" stroke-width="2"/>
-        <path d="M3 13h28" stroke="#2a2620" stroke-width="2"/>
-        <circle cx="9" cy="10" r="1.6" fill="#a8432c"/><circle cx="14" cy="10" r="1.6" fill="#f2c744"/>
-        <path d="M11 22l4-4 4 4 4-4" fill="none" stroke="#2d5b8c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
+      <img src="/icon.png" width="40" height="40" alt="">
       LittleBigPlanet Collection
     </div>
     <nav class="shelf" id="library" aria-label="Jogos"></nav>
