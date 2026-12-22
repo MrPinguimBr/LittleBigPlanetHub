@@ -110,6 +110,8 @@ pre{margin:0;min-height:3em;max-height:260px;overflow:auto;white-space:pre-wrap;
   box-shadow:0 10px 24px rgba(0,0,0,.25);opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;pointer-events:none}
 .toast.show{opacity:1;transform:none}
 .toast.err{background:var(--seal)}
+.lang{display:flex;gap:6px;margin-top:10px}
+.lang .btn[aria-pressed="true"]{background:var(--ink);color:var(--paper)}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 
 @media (max-width:900px){
@@ -135,9 +137,10 @@ pre{margin:0;min-height:3em;max-height:260px;overflow:auto;white-space:pre-wrap;
       LittleBigPlanet Collection
     </div>
     <nav class="shelf" id="library" aria-label="Jogos"></nav>
-    <p class="foot">Roda só neste computador. Você usa o seu próprio disco e o firmware do RPCS3.</p>
+    <div class="foot"><p id="foot-text">Roda só neste computador. Você usa o seu próprio disco e o firmware do RPCS3.</p>
+      <div class="lang" role="group" aria-label="Idioma / Language"><button class="btn small" id="lang-pt" type="button">Português</button><button class="btn small" id="lang-en" type="button">English</button></div></div>
   </aside>
-  <main id="main"><div class="soon"><p>Abrindo a central…</p></div></main>
+  <main id="main"><div class="soon"><p>…</p></div></main>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
@@ -146,6 +149,9 @@ pre{margin:0;min-height:3em;max-height:260px;overflow:auto;white-space:pre-wrap;
 const TOKEN = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
 let games = [], sel = "lbp1", logName = null, logOff = 0, logText = "", logBox = null;
+let LANG = (navigator.language || "en").toLowerCase().startsWith("pt") ? "pt" : "en";
+const t = (pt, en) => LANG === "en" ? en : pt;
+const LOCALE = () => LANG === "en" ? "en-US" : "pt-BR";
 
 const $ = (s, el = document) => el.querySelector(s);
 function h(tag, attrs = {}, ...kids) {
@@ -159,18 +165,33 @@ function h(tag, attrs = {}, ...kids) {
   return e;
 }
 
+const regionName = r => ({"EUA": t("EUA", "US"), "Europa": t("Europa", "Europe")})[r] || r;
+
+function chrome() {
+  document.documentElement.lang = LANG === "en" ? "en" : "pt-BR";
+  $("#foot-text").textContent = t("Roda só neste computador. Você usa o seu próprio disco e o firmware do RPCS3.",
+                                  "Runs only on this computer. You bring your own disc and RPCS3's firmware.");
+  $("#library").setAttribute("aria-label", t("Jogos", "Games"));
+  $("#lang-pt").setAttribute("aria-pressed", LANG === "pt");
+  $("#lang-en").setAttribute("aria-pressed", LANG === "en");
+}
+async function setLang(lang) {
+  try { await api("/api/action", {action: "set_lang", args: {lang}}); } catch (e) { toast(e.message, true); }
+  LANG = lang; lastSig = ""; logName = null; chrome(); await refresh();
+}
+
 async function api(path, body) {
   const r = await fetch(path, {method: body ? "POST" : "GET",
     headers: {"X-Hub-Token": TOKEN, ...(body ? {"Content-Type": "application/json"} : {})},
     body: body ? JSON.stringify(body) : undefined});
-  const j = await r.json().catch(() => ({error: "A central respondeu algo que não deu para ler."}));
+  const j = await r.json().catch(() => ({error: t("A central respondeu algo que não deu para ler.", "The panel answered something it couldn't read.")}));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
 
 function toast(msg, err = false) {
-  const t = $("#toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "toast", 4500);
+  const el = $("#toast"); el.textContent = msg; el.className = "toast show" + (err ? " err" : "");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => el.className = "toast", 4500);
 }
 
 async function action(name, args = {}, confirmMsg) {
@@ -180,14 +201,14 @@ async function action(name, args = {}, confirmMsg) {
   lastSig = ""; await refresh();
 }
 
-const when = t => t ? new Date(t * 1000).toLocaleString("pt-BR", {dateStyle: "short", timeStyle: "short"}) : "";
+const when = s => s ? new Date(s * 1000).toLocaleString(LOCALE(), {dateStyle: "short", timeStyle: "short"}) : "";
 const size = b => b > 1e9 ? (b / 1e9).toFixed(1) + " GB" : b > 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b / 1e3)) + " KB";
 
 function library() {
   const box = $("#library"); box.replaceChildren();
   for (const g of games) {
     const ok = g.status === "disponivel";
-    const line = !ok ? (g.status === "em_progresso" ? "Trabalho em progresso" : "Chega em breve") : g.playing ? "Jogando agora" : g.next === "play" ? "Pronto para jogar" : "Falta configurar";
+    const line = !ok ? (g.status === "em_progresso" ? t("Trabalho em progresso", "Work in progress") : t("Chega em breve", "Coming soon")) : g.playing ? t("Jogando agora", "Playing now") : g.next === "play" ? t("Pronto para jogar", "Ready to play") : t("Falta configurar", "Needs setting up");
     box.append(h("button", {class: "tag", disabled: !ok, "aria-current": g.id === sel ? "true" : "false",
                             onclick: () => { sel = g.id; lastSig = ""; render(); }},
       h("b", {}, g.name), h("small", {}, line)));
@@ -195,42 +216,42 @@ function library() {
 }
 
 function stepsFor(g) {
-  const dirIn = h("input", {value: g.dir || "", placeholder: g.platform === "windows" ? "C:\\LittleBigPlanet-PC" : "~/recomps/LittleBigRecomp", spellcheck: "false", "aria-label": "Pasta da instalação"});
-  const discIn = h("input", {value: g.disc ? g.disc.path : "", placeholder: "A pasta que contém PS3_GAME", spellcheck: "false", "aria-label": "Pasta do jogo"});
-  const ebootIn = h("input", {placeholder: "O .elf que o RPCS3 gerou", spellcheck: "false", "aria-label": "EBOOT descriptografado"});
-  const fwIn = h("input", {value: g.firmware_picked || "", placeholder: "Vazio: procurar no RPCS3", spellcheck: "false", "aria-label": "Pasta do firmware"});
+  const dirIn = h("input", {value: g.dir || "", placeholder: g.platform === "windows" ? "C:\\LittleBigPlanet-PC" : "~/recomps/LittleBigRecomp", spellcheck: "false", "aria-label": t("Pasta da instalação", "Install folder")});
+  const discIn = h("input", {value: g.disc ? g.disc.path : "", placeholder: t("A pasta que contém PS3_GAME", "The folder with PS3_GAME in it"), spellcheck: "false", "aria-label": t("Pasta do jogo", "Game folder")});
+  const ebootIn = h("input", {placeholder: t("O .elf que o RPCS3 gerou", "The .elf RPCS3 made"), spellcheck: "false", "aria-label": t("EBOOT descriptografado", "Decrypted EBOOT")});
+  const fwIn = h("input", {value: g.firmware_picked || "", placeholder: t("Vazio: procurar no RPCS3", "Empty: look in RPCS3"), spellcheck: "false", "aria-label": t("Pasta do firmware", "Firmware folder")});
   const busy = g.job && g.job.running;
   return [
-    {done: g.installed, title: "Instalar o projeto",
-     what: g.installed ? (g.hub_patches ? `Em ${g.dir}, com as mudanças da coleção.` : `Em ${g.dir}, mas sem as mudanças da coleção: instale numa pasta nova.`)
-                       : "Baixa o LittleBigRecomp e aplica as mudanças da coleção. Já tem uma instalação? Escreva a pasta dela.",
+    {done: g.installed, title: t("Instalar o projeto", "Install the project"),
+     what: g.installed ? (g.hub_patches ? t(`Em ${g.dir}, com as mudanças da coleção.`, `In ${g.dir}, with the collection's changes.`) : t(`Em ${g.dir}, mas sem as mudanças da coleção: instale numa pasta nova.`, `In ${g.dir}, but without the collection's changes: install into a new folder.`))
+                       : t("Baixa o LittleBigRecomp e aplica as mudanças da coleção. Já tem uma instalação? Escreva a pasta dela.", "Downloads LittleBigRecomp and applies the collection's changes. Have an install already? Type its folder."),
      extra: h("div", {class: "field"}, dirIn,
-       h("button", {class: "btn small", onclick: () => action("set_dir", {dir: dirIn.value})}, "Usar esta pasta"),
-       !g.installed ? h("button", {class: "btn small", disabled: busy, onclick: () => action("setup")}, "Instalar") : null)},
-    {done: !!g.disc, title: "Ligar o disco",
-     what: g.disc ? `${g.disc.title_id} (${g.disc.region}), versão ${g.disc.version}.` : "A pasta do seu jogo, a que contém PS3_GAME. Uma .iso precisa ser extraída antes.",
-     extra: h("div", {class: "field"}, discIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("link_disc", {path: discIn.value})}, "Ligar"))},
-    {done: g.eboot, title: "EBOOT descriptografado",
-     what: g.eboot ? (g.eboot_auto ? "Achei o .elf que o RPCS3 deixou ao lado do EBOOT.BIN e copiei." : "game/EBOOT.elf está no lugar.")
-                   : "Quem descriptografa é o RPCS3, com um clique seu. A coleção acha o resultado sozinha.",
+       h("button", {class: "btn small", onclick: () => action("set_dir", {dir: dirIn.value})}, t("Usar esta pasta", "Use this folder")),
+       !g.installed ? h("button", {class: "btn small", disabled: busy, onclick: () => action("setup")}, t("Instalar", "Install")) : null)},
+    {done: !!g.disc, title: t("Ligar o disco", "Link the disc"),
+     what: g.disc ? `${g.disc.title_id} (${regionName(g.disc.region)}), ${t("versão", "version")} ${g.disc.version}.` : t("A pasta do seu jogo, a que contém PS3_GAME. Uma .iso precisa ser extraída antes.", "Your game's folder, the one with PS3_GAME in it. Extract an .iso first."),
+     extra: h("div", {class: "field"}, discIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("link_disc", {path: discIn.value})}, t("Ligar", "Link")))},
+    {done: g.eboot, title: t("EBOOT descriptografado", "Decrypted EBOOT"),
+     what: g.eboot ? (g.eboot_auto ? t("Achei o .elf que o RPCS3 deixou ao lado do EBOOT.BIN e copiei.", "Found the .elf RPCS3 left beside the EBOOT.BIN and copied it.") : t("game/EBOOT.elf está no lugar.", "game/EBOOT.elf is in place."))
+                   : t("Quem descriptografa é o RPCS3, com um clique seu. A coleção acha o resultado sozinha.", "RPCS3 decrypts it, with one click from you. The collection finds the result by itself."),
      extra: h("div", {},
        g.eboot ? null : h("ol", {class: "how"},
-         h("li", {}, g.rpcs3 ? `Abra o RPCS3 (${g.rpcs3}).` : "Instale o RPCS3 oficial."),
-         h("li", {}, "Se for a primeira vez: File > Install Firmware, com o PS3UPDAT.PUP do ",
-           h("a", {href: "https://www.playstation.com/support/hardware/ps3/system-software/", target: "_blank", rel: "noopener noreferrer"}, "site da PlayStation"), "."),
-         h("li", {}, "Utilities > Decrypt PS3 Binaries, escolhendo PS3_GAME/USRDIR/EBOOT.BIN da pasta do jogo."),
-         h("li", {}, "Pronto: o .elf aparece ao lado do EBOOT.BIN e a coleção copia sozinha.")),
+         h("li", {}, g.rpcs3 ? t(`Abra o RPCS3 (${g.rpcs3}).`, `Open RPCS3 (${g.rpcs3}).`) : t("Instale o RPCS3 oficial.", "Install the official RPCS3.")),
+         h("li", {}, t("Se for a primeira vez: File > Install Firmware, com o PS3UPDAT.PUP do ", "First time: File > Install Firmware, with the PS3UPDAT.PUP from the "),
+           h("a", {href: "https://www.playstation.com/support/hardware/ps3/system-software/", target: "_blank", rel: "noopener noreferrer"}, t("site da PlayStation", "PlayStation website")), "."),
+         h("li", {}, t("Utilities > Decrypt PS3 Binaries, escolhendo PS3_GAME/USRDIR/EBOOT.BIN da pasta do jogo.", "Utilities > Decrypt PS3 Binaries, picking PS3_GAME/USRDIR/EBOOT.BIN in the game's folder.")),
+         h("li", {}, t("Pronto: o .elf aparece ao lado do EBOOT.BIN e a coleção copia sozinha.", "Done: the .elf lands beside the EBOOT.BIN and the collection copies it by itself."))),
        h("div", {class: "row", style: "margin-top:8px"},
-         g.rpcs3 ? h("button", {class: "btn small", onclick: () => action("open_rpcs3")}, "Abrir o RPCS3")
-                 : h("button", {class: "btn small", disabled: busy, onclick: () => action("install_rpcs3")}, g.platform === "windows" ? "Baixar o RPCS3" : "Instalar o RPCS3")),
-       h("div", {class: "field"}, ebootIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("set_eboot", {path: ebootIn.value})}, "Usar este .elf")))},
-    {done: !!g.firmware, title: "Achar o firmware do PS3",
-     what: g.firmware ? g.firmware : "Instale o firmware no RPCS3 (File > Install Firmware) ou escreva onde está a pasta dev_flash.",
-     extra: h("div", {class: "field"}, fwIn, h("button", {class: "btn small", onclick: () => action("set_firmware", {path: fwIn.value})}, "Usar"))},
-    {done: g.built, title: "Compilar",
-     what: g.built ? `Compilado em ${when(g.built_at)}.` : "Traduz o EBOOT para C++ e compila. Na primeira vez leva alguns minutos.",
+         g.rpcs3 ? h("button", {class: "btn small", onclick: () => action("open_rpcs3")}, t("Abrir o RPCS3", "Open RPCS3"))
+                 : h("button", {class: "btn small", disabled: busy, onclick: () => action("install_rpcs3")}, g.platform === "windows" ? t("Baixar o RPCS3", "Download RPCS3") : t("Instalar o RPCS3", "Install RPCS3"))),
+       h("div", {class: "field"}, ebootIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("set_eboot", {path: ebootIn.value})}, t("Usar este .elf", "Use this .elf"))))},
+    {done: !!g.firmware, title: t("Achar o firmware do PS3", "Find the PS3 firmware"),
+     what: g.firmware ? g.firmware : t("Instale o firmware no RPCS3 (File > Install Firmware) ou escreva onde está a pasta dev_flash.", "Install the firmware in RPCS3 (File > Install Firmware) or type where its dev_flash folder is."),
+     extra: h("div", {class: "field"}, fwIn, h("button", {class: "btn small", onclick: () => action("set_firmware", {path: fwIn.value})}, t("Usar", "Use")))},
+    {done: g.built, title: t("Compilar", "Build"),
+     what: g.built ? t(`Compilado em ${when(g.built_at)}.`, `Built on ${when(g.built_at)}.`) : t("Traduz o EBOOT para C++ e compila. Na primeira vez leva alguns minutos.", "Translates the EBOOT to C++ and compiles it. The first time takes a few minutes."),
      extra: g.installed && g.eboot ? h("div", {class: "row", style: "margin-top:8px"},
-       h("button", {class: "btn small", disabled: busy || g.playing, onclick: () => action("build")}, g.built ? "Compilar de novo" : "Compilar")) : null},
+       h("button", {class: "btn small", disabled: busy || g.playing, onclick: () => action("build")}, g.built ? t("Compilar de novo", "Build again") : t("Compilar", "Build"))) : null},
   ];
 }
 
@@ -241,8 +262,8 @@ function render() {
   if (!g || g.status !== "disponivel") {
     main.replaceChildren(h("div", {class: "soon"}, h("div", {}, h("h1", {}, g ? g.name : ""),
       h("p", {}, g && g.status === "em_progresso"
-        ? "Trabalho em progresso: o port dele está sendo preparado. Quando estiver pronto, ele aparece aqui para configurar."
-        : "Ainda não tem um port dele na coleção. Quando tiver, ele aparece aqui pronto para configurar."))));
+        ? t("Trabalho em progresso: o port dele está sendo preparado. Quando estiver pronto, ele aparece aqui para configurar.", "Work in progress: its port is being prepared. When it's ready, it shows up here to set up.")
+        : t("Ainda não tem um port dele na coleção. Quando tiver, ele aparece aqui pronto para configurar.", "There's no port of it in the collection yet. When there is, it shows up here ready to set up.")))));
     return;
   }
   const busy = g.job && g.job.running;
@@ -250,76 +271,76 @@ function render() {
   const firstOpen = steps.findIndex(s => !s.done);
 
   let mainBtn;
-  if (g.playing) mainBtn = h("button", {class: "btn main", onclick: () => action("stop")}, "Fechar o jogo");
+  if (g.playing) mainBtn = h("button", {class: "btn main", onclick: () => action("stop")}, t("Fechar o jogo", "Close the game"));
   else if (busy) mainBtn = h("button", {class: "btn main", disabled: true},
-    {build: "Compilando…", levels: "Montando a lista…", rpcs3: "Baixando o RPCS3…"}[g.job.name] || "Instalando…");
-  else if (g.next === "play") mainBtn = h("button", {class: "btn main", onclick: () => action("play")}, "Jogar");
-  else if (g.next === "setup") mainBtn = h("button", {class: "btn main", onclick: () => action("setup")}, "Instalar");
-  else if (g.next === "build") mainBtn = h("button", {class: "btn main", onclick: () => action("build")}, "Compilar");
-  else mainBtn = h("button", {class: "btn main", disabled: true}, `Falta o passo ${firstOpen + 1}`);
+    {build: t("Compilando…", "Building…"), levels: t("Montando a lista…", "Making the list…"), rpcs3: t("Baixando o RPCS3…", "Downloading RPCS3…")}[g.job.name] || t("Instalando…", "Installing…"));
+  else if (g.next === "play") mainBtn = h("button", {class: "btn main", onclick: () => action("play")}, t("Jogar", "Play"));
+  else if (g.next === "setup") mainBtn = h("button", {class: "btn main", onclick: () => action("setup")}, t("Instalar", "Install"));
+  else if (g.next === "build") mainBtn = h("button", {class: "btn main", onclick: () => action("build")}, t("Compilar", "Build"));
+  else mainBtn = h("button", {class: "btn main", disabled: true}, t(`Falta o passo ${firstOpen + 1}`, `Step ${firstOpen + 1} first`));
 
-  const sub = g.playing ? "O jogo está aberto. Dentro dele, F1 abre as configurações."
-    : busy ? "Pode deixar a central aberta: o andamento aparece aqui e no registro."
-    : g.next === "play" ? "Tudo pronto. Os saves ficam guardados e dá para fazer backup aqui do lado."
-    : "Siga os passos abaixo. A central avisa quando algo não serve.";
+  const sub = g.playing ? t("O jogo está aberto. Dentro dele, F1 abre as configurações.", "The game is open. In it, F1 opens the settings.")
+    : busy ? t("Pode deixar a central aberta: o andamento aparece aqui e no registro.", "Leave the panel open: progress shows here and in the log.")
+    : g.next === "play" ? t("Tudo pronto. Os saves ficam guardados e dá para fazer backup aqui do lado.", "All set. Your saves are kept, and you can back them up on the right.")
+    : t("Siga os passos abaixo. A central avisa quando algo não serve.", "Follow the steps below. The panel tells you when something doesn't fit.");
 
   const prog = busy && g.job.progress ? g.job.progress : null;
   const label = h("section", {class: "label", "aria-labelledby": "game-title"},
     h("h1", {id: "game-title"}, g.name),
     h("p", {class: "sub"}, sub),
-    g.disc ? h("span", {class: "stamp"}, `${g.disc.title_id}, ${g.disc.region}`) : null,
+    g.disc ? h("span", {class: "stamp"}, `${g.disc.title_id}, ${regionName(g.disc.region)}`) : null,
     h("div", {class: "go"}, mainBtn,
-      busy ? h("button", {class: "btn warn", onclick: () => action("stop")}, "Cancelar") : null,
-      g.installed ? h("button", {class: "btn", onclick: () => action("open_dir")}, "Abrir a pasta") : null),
+      busy ? h("button", {class: "btn warn", onclick: () => action("stop")}, t("Cancelar", "Cancel")) : null,
+      g.installed ? h("button", {class: "btn", onclick: () => action("open_dir")}, t("Abrir a pasta", "Open the folder")) : null),
     busy ? h("div", {}, h("div", {class: "bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100",
                               "aria-valuenow": prog ? Math.round(prog.value * 100) : 0},
                         h("i", {style: `width:${prog ? Math.round(prog.value * 100) : 3}%`})),
-                  h("p", {class: "bar-text"}, prog ? prog.text : "Começando…")) : null);
+                  h("p", {class: "bar-text"}, prog ? prog.text : t("Começando…", "Starting…"))) : null);
 
   const stepList = h("ol", {class: "steps"}, steps.map((s, i) =>
     h("li", {class: "step" + (s.done ? " done" : i === firstOpen ? " now" : "")},
       h("span", {class: "num", "aria-hidden": "true"}, s.done ? "✓" : i + 1),
-      h("div", {}, h("h3", {}, s.title, h("span", {class: "vh"}, s.done ? " (feito)" : " (pendente)")),
+      h("div", {}, h("h3", {}, s.title, h("span", {class: "vh"}, s.done ? t(" (feito)", " (done)") : t(" (pendente)", " (to do)"))),
         h("p", {class: "what"}, s.what),
-        s.done && s.extra && i !== 4 ? h("details", {}, h("summary", {class: "what", style: "cursor:pointer"}, "Trocar"), s.extra) : s.extra))));
+        s.done && s.extra && i !== 4 ? h("details", {}, h("summary", {class: "what", style: "cursor:pointer"}, t("Trocar", "Change")), s.extra) : s.extra))));
 
   const setup = h("section", {class: "sheet", "aria-labelledby": "setup-h"},
-    h("h2", {id: "setup-h"}, "Configuração"), h("p", {}, "Cinco passos, uma vez só."), stepList);
+    h("h2", {id: "setup-h"}, t("Configuração", "Setup")), h("p", {}, t("Cinco passos, uma vez só.", "Five steps, once.")), stepList);
 
   const saves = h("section", {class: "sheet", "aria-labelledby": "saves-h"},
     h("h2", {id: "saves-h"}, "Saves"),
-    h("p", {}, g.save ? `Último save em ${when(g.save.modified)}.` : "Nenhum save ainda: ele aparece depois da primeira vez que você jogar."),
+    h("p", {}, g.save ? t(`Último save em ${when(g.save.modified)}.`, `Last saved on ${when(g.save.modified)}.`) : t("Nenhum save ainda: ele aparece depois da primeira vez que você jogar.", "No save yet: it shows up after you play the first time.")),
     h("div", {class: "row"},
-      h("button", {class: "btn small", disabled: !g.save, onclick: () => action("backup")}, "Fazer backup"),
-      h("button", {class: "btn small", onclick: () => action("open_dir", {what: "backups"})}, "Abrir os backups")),
+      h("button", {class: "btn small", disabled: !g.save, onclick: () => action("backup")}, t("Fazer backup", "Back up now")),
+      h("button", {class: "btn small", onclick: () => action("open_dir", {what: "backups"})}, t("Abrir os backups", "Open the backups"))),
     g.backups.length ? h("ul", {class: "saves"}, g.backups.map(b =>
       h("li", {}, h("span", {}, b.name.replace(/\.tar\.gz$/, ""), h("small", {}, `${when(b.time)}, ${size(b.size)}`)),
         h("button", {class: "btn small", disabled: g.playing,
-          onclick: () => action("restore", {name: b.name}, `Restaurar ${b.name}?\n\nO save de agora vira um backup antes. Nada é apagado.`)}, "Restaurar"))))
+          onclick: () => action("restore", {name: b.name}, t(`Restaurar ${b.name}?\n\nO save de agora vira um backup antes. Nada é apagado.`, `Restore ${b.name}?\n\nThe current save becomes a backup first. Nothing is deleted.`))}, t("Restaurar", "Restore")))))
       : null,
-    h("div", {class: "note"}, h("h2", {}, "Níveis da comunidade"),
-      h("p", {}, !g.levels ? "Instale o projeto primeiro."
-        : g.levels.list ? `${g.levels.count.toLocaleString("pt-BR")} níveis de 2008 na lista, ${g.levels.downloaded} arquivos já baixados. No jogo: F1 > Levels, escolha um e ele abre no lugar de First Steps.`
-        : g.levels.partial ? "A lista ficou pela metade. Continue de onde parou."
-        : "Os níveis que os jogadores publicaram, guardados no archive.org. A lista leva de 15 a 30 minutos para montar; depois cada nível baixa na hora em que você escolhe no jogo."),
+    h("div", {class: "note"}, h("h2", {}, t("Níveis da comunidade", "Community levels")),
+      h("p", {}, !g.levels ? t("Instale o projeto primeiro.", "Install the project first.")
+        : g.levels.list ? t(`${g.levels.count.toLocaleString(LOCALE())} níveis de 2008 na lista, ${g.levels.downloaded} arquivos já baixados. No jogo: F1 > Levels, escolha um e ele abre no lugar de First Steps.`, `${g.levels.count.toLocaleString(LOCALE())} levels from 2008 in the list, ${g.levels.downloaded} files downloaded. In the game: F1 > Levels, pick one and it opens in place of First Steps.`)
+        : g.levels.partial ? t("A lista ficou pela metade. Continue de onde parou.", "The list stopped halfway. Go on from where it stopped.")
+        : t("Os níveis que os jogadores publicaram, guardados no archive.org. A lista leva de 15 a 30 minutos para montar; depois cada nível baixa na hora em que você escolhe no jogo.", "The levels players published, kept on archive.org. The list takes 15 to 30 minutes to make; after that each level downloads when you pick it in the game.")),
       g.levels && !g.levels.list ? h("button", {class: "btn small", disabled: busy || g.playing || !g.installed,
-        onclick: () => action("levels")}, g.levels.partial ? "Continuar a lista" : "Montar a lista de níveis") : null),
-    h("div", {class: "note"}, h("h2", {}, "Cache de shaders"),
-      h("p", {}, `${size(g.shader_cache)} guardados. Ele evita travadas na segunda vez que algo aparece. Só limpe se a imagem parecer errada.`),
+        onclick: () => action("levels")}, g.levels.partial ? t("Continuar a lista", "Go on with the list") : t("Montar a lista de níveis", "Make the level list")) : null),
+    h("div", {class: "note"}, h("h2", {}, t("Cache de shaders", "Shader cache")),
+      h("p", {}, t(`${size(g.shader_cache)} guardados. Ele evita travadas na segunda vez que algo aparece. Só limpe se a imagem parecer errada.`, `${size(g.shader_cache)} kept. It stops stutters the second time something shows up. Only clear it if the picture looks wrong.`)),
       h("button", {class: "btn small", disabled: g.playing || !g.shader_cache,
-        onclick: () => action("clear_cache", {}, "Limpar o cache de shaders? Ele é refeito enquanto você joga.")}, "Limpar o cache")),
+        onclick: () => action("clear_cache", {}, t("Limpar o cache de shaders? Ele é refeito enquanto você joga.", "Clear the shader cache? It's made again while you play."))}, t("Limpar o cache", "Clear the cache"))),
     h("div", {class: "note"}, h("h2", {}, "Recomp Launcher"),
-      h("p", {}, "A coleção também funciona no Recomp Launcher: ele instala pelo release do GitHub, pede o disco, o EBOOT e o firmware, compila e joga, com os saves e as configurações na tela dele.")));
+      h("p", {}, t("A coleção também funciona no Recomp Launcher: ele instala pelo release do GitHub, pede o disco, o EBOOT e o firmware, compila e joga, com os saves e as configurações na tela dele.", "The collection also works in RecompLauncher: it installs from the GitHub release, asks for the disc, the EBOOT and the firmware, builds and plays, with saves and settings on its own screen."))));
 
   const which = g.job && (g.job.running || !g.playing) ? g.job.log : g.play_log || (g.job && g.job.log);
-  let status = "Nada rodou ainda.";
+  let status = t("Nada rodou ainda.", "Nothing has run yet.");
   if (which && g.job && which === g.job.log && !g.job.running && g.job.rc != null)
-    status = g.job.rc === 0 ? "Terminou sem erro." : `Parou com o código ${g.job.rc}: o motivo está nas últimas linhas.`;
-  else if (which) status = which.includes("play") ? "Saída do jogo." : "Rodando…";
-  logBox = h("pre", {tabindex: "0", "aria-label": "Registro"});
-  if (which !== logName) { logName = which; logOff = 0; logText = which ? "" : "Quando você instalar, compilar ou jogar, a saída aparece aqui."; }
+    status = g.job.rc === 0 ? t("Terminou sem erro.", "Finished with no errors.") : t(`Parou com o código ${g.job.rc}: o motivo está nas últimas linhas.`, `Stopped with code ${g.job.rc}: the last lines say why.`);
+  else if (which) status = which.includes("play") ? t("Saída do jogo.", "The game's output.") : t("Rodando…", "Running…");
+  logBox = h("pre", {tabindex: "0", "aria-label": t("Registro", "Log")});
+  if (which !== logName) { logName = which; logOff = 0; logText = which ? "" : t("Quando você instalar, compilar ou jogar, a saída aparece aqui.", "When you install, build or play, the output shows up here."); }
   const receipt = h("section", {class: "receipt", "aria-labelledby": "log-h"},
-    h("header", {}, h("h2", {id: "log-h"}, "Registro"), h("small", {}, status)), logBox);
+    h("header", {}, h("h2", {id: "log-h"}, t("Registro", "Log")), h("small", {}, status)), logBox);
 
   main.replaceChildren(label, h("div", {class: "cols"}, setup, saves), receipt);
   logBox.textContent = logText; logBox.scrollTop = logBox.scrollHeight;
@@ -345,15 +366,20 @@ async function refresh() {
   try {
     const r = await api("/api/games");
     games = r.games;
+    if (r.lang && r.lang !== LANG) { LANG = r.lang; lastSig = ""; }
+    chrome();
     const sig = JSON.stringify(games);
     const typing = document.activeElement && document.activeElement.tagName === "INPUT";
     if (sig !== lastSig && !typing) { lastSig = sig; render(); }
   } catch (e) {
-    $("#main").replaceChildren(h("div", {class: "soon"}, h("div", {}, h("h1", {}, "A central fechou"),
-      h("p", {}, "Abra de novo com lbpcollection.sh (Linux) ou lbpcollection.cmd (Windows)."))));
+    $("#main").replaceChildren(h("div", {class: "soon"}, h("div", {}, h("h1", {}, t("A central fechou", "The panel closed")),
+      h("p", {}, t("Abra de novo com lbpcollection.sh (Linux) ou lbpcollection.cmd (Windows).", "Open it again with lbpcollection.sh (Linux) or lbpcollection.cmd (Windows).")))));
   }
 }
 
+$("#lang-pt").addEventListener("click", () => setLang("pt"));
+$("#lang-en").addEventListener("click", () => setLang("en"));
+chrome();
 refresh();
 setInterval(refresh, 1500);
 setInterval(pollLog, 700);

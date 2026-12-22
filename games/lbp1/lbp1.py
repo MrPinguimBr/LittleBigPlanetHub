@@ -40,6 +40,8 @@ GIT_ID = ["-c", "user.name=LittleBigPlanet Collection", "-c", "user.email=lbpcol
 
 def _english():
     """RecompLauncher's players are everywhere: English there. Elsewhere, Portuguese for a Portuguese system."""
+    if os.environ.get("LBP_LANG") in ("en", "pt"):     # what the collection's panel was set to
+        return os.environ["LBP_LANG"] == "en"
     if os.environ.get("RECOMPLAUNCHER"):
         return True
     for var in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
@@ -453,10 +455,10 @@ def find_rpcs3():
     """How to start RPCS3 here: (command list, what it is), or (None, None)."""
     own = RPCS3_HOME / "rpcs3.AppImage"
     if not WINDOWS and own.is_file() and os.access(own, os.X_OK):
-        return [str(own)], "instalado pela coleção"
+        return [str(own)], T("instalado pela coleção", "installed by the collection")
     exe = shutil.which("rpcs3")
     if exe:
-        return [exe], "instalado no sistema"
+        return [exe], T("instalado no sistema", "installed on the system")
     if not WINDOWS and shutil.which("flatpak"):
         if subprocess.run(["flatpak", "info", RPCS3_FLATPAK], stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL).returncode == 0:

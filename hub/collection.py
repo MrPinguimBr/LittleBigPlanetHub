@@ -47,6 +47,20 @@ def load_game_module(gid):
 
 
 LBP1 = load_game_module("lbp1")
+_REQ = threading.local()
+
+
+def ui_lang(accept=""):
+    """The panel's language: what the player picked, else the browser's (Portuguese or English)."""
+    picked = load_config().get("lang")
+    if picked in ("pt", "en"):
+        return picked
+    first = (accept or "").split(",")[0].strip().lower()
+    return "pt" if first.startswith("pt") else "en"
+
+
+def tr(pt, en):
+    return en if getattr(_REQ, "lang", "pt") == "en" else pt
 
 LOCK = threading.Lock()
 JOBS = {}      # game id -> {"name", "proc", "log", "started", "rc"}
@@ -85,7 +99,7 @@ def game_def(gid):
     for g in game_defs():
         if g["id"] == gid:
             return g
-    raise ApiError("Jogo desconhecido.")
+    raise ApiError(tr("Jogo desconhecido.", "Unknown game."))
 
 
 def game_dir(g):
@@ -188,7 +202,7 @@ def start_logged(cmd, cwd, logname, env=None):
     fh.write(("$ " + " ".join(str(c) for c in cmd) + "\n").encode())
     fh.flush()
     kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
-    env = dict(env or os.environ, PYTHONUNBUFFERED="1")
+    env = dict(env or os.environ, PYTHONUNBUFFERED="1", LBP_LANG=getattr(_REQ, "lang", "pt"))
     proc = subprocess.Popen([str(c) for c in cmd], cwd=str(cwd), stdout=fh, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, env=env, **kw)
     fh.close()
@@ -288,89 +302,89 @@ def status(g):
 def need_dir(g):
     d = game_dir(g)
     if not d:
-        raise ApiError("Escolha a pasta de instalação primeiro.")
+        raise ApiError(tr("Escolha a pasta de instalação primeiro.", "Pick the install folder first."))
     return d
 
 
 def act(gid, action, args):
     g = game_def(gid)
     if g.get("status") != "disponivel":
-        raise ApiError("Esse jogo ainda não está disponível na coleção.")
+        raise ApiError(tr("Esse jogo ainda não está disponível na coleção.", "This game isn't in the collection yet."))
     with LOCK:
         if action == "set_dir":
             p = Path(os.path.expanduser(str(args.get("dir", "")).strip()))
             if not p.is_absolute():
-                raise ApiError("Use um caminho completo, começando com / ou ~.")
+                raise ApiError(tr("Use um caminho completo, começando com / ou ~.", "Use a full path, starting with / or ~ (or a drive letter on Windows)."))
             cfg = load_config()
             cfg.setdefault("games", {}).setdefault(gid, {})["dir"] = str(p)
             save_config(cfg)
-            return "Pasta definida."
+            return tr("Pasta definida.", "Folder set.")
 
         d = need_dir(g)
         if action in ("setup", "build", "levels", "install_rpcs3") and job_running(gid):
-            raise ApiError("Já tem uma tarefa rodando para esse jogo.")
+            raise ApiError(tr("Já tem uma tarefa rodando para esse jogo.", "Something is already running for this game."))
 
         if action == "setup":
             if d.exists():
-                raise ApiError(f"{d} já existe. Para usar uma instalação que já está aí, só defina a pasta.")
+                raise ApiError(tr(f"{d} já existe. Para usar uma instalação que já está aí, só defina a pasta.", f"{d} already exists. To use an install that's there, just set the folder."))
             proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "setup", d], ROOT, f"{gid}-setup.log")
             JOBS[gid] = {"name": "setup", "proc": proc, "log": log, "started": time.time()}
-            return "Instalando…"
+            return tr("Instalando…", "Installing…")
 
         if action == "build":
             if running(gid):
-                raise ApiError("Feche o jogo antes de compilar.")
+                raise ApiError(tr("Feche o jogo antes de compilar.", "Close the game before building."))
             proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "build", d], d, f"{gid}-build.log")
             JOBS[gid] = {"name": "build", "proc": proc, "log": log, "started": time.time()}
-            return "Compilando…"
+            return tr("Compilando…", "Building…")
 
         if action == "levels":
             if running(gid):
-                raise ApiError("Feche o jogo antes de montar a lista de níveis.")
+                raise ApiError(tr("Feche o jogo antes de montar a lista de níveis.", "Close the game before making the level list."))
             proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "levels", d], d, f"{gid}-levels.log")
             JOBS[gid] = {"name": "levels", "proc": proc, "log": log, "started": time.time()}
-            return "Montando a lista de níveis da comunidade…"
+            return tr("Montando a lista de níveis da comunidade…", "Making the community level list…")
 
         if action == "install_rpcs3":
             if WINDOWS:
                 import webbrowser
                 webbrowser.open(LBP1.RPCS3_DOWNLOAD_PAGE)
-                return "Abri a página de download do RPCS3: extraia o .7z numa pasta chamada rpcs3."
+                return tr("Abri a página de download do RPCS3: extraia o .7z numa pasta chamada rpcs3.", "Opened RPCS3's download page: extract the .7z to a folder named rpcs3.")
             proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "get-rpcs3"], ROOT, f"{gid}-rpcs3.log")
             JOBS[gid] = {"name": "rpcs3", "proc": proc, "log": log, "started": time.time()}
-            return "Baixando o RPCS3 oficial…"
+            return tr("Baixando o RPCS3 oficial…", "Downloading the official RPCS3…")
 
         if action == "open_rpcs3":
             cmd, _how = LBP1.find_rpcs3()
             if not cmd:
-                raise ApiError("O RPCS3 não está instalado. Use \"Instalar o RPCS3\" primeiro.")
+                raise ApiError(tr("O RPCS3 não está instalado. Use \"Instalar o RPCS3\" primeiro.", "RPCS3 isn't installed. Use \"Install RPCS3\" first."))
             kw = {"creationflags": subprocess.DETACHED_PROCESS} if WINDOWS else {"start_new_session": True}
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
-            return "Abrindo o RPCS3."
+            return tr("Abrindo o RPCS3.", "Opening RPCS3.")
 
         if action == "play":
             if running(gid):
-                raise ApiError("O jogo já está aberto.")
+                raise ApiError(tr("O jogo já está aberto.", "The game is open already."))
             if job_running(gid):
-                raise ApiError("Espere a tarefa atual terminar.")
+                raise ApiError(tr("Espere a tarefa atual terminar.", "Wait for the current task to finish."))
             if not (d / "build" / LBP1.EXE).is_file():
-                raise ApiError("Compile o jogo primeiro.")
+                raise ApiError(tr("Compile o jogo primeiro.", "Build the game first."))
             if not firmware_of(gid):
-                raise ApiError("Não achei o firmware do PS3. Instale-o no RPCS3 ou escolha a pasta dev_flash.")
+                raise ApiError(tr("Não achei o firmware do PS3. Instale-o no RPCS3 ou escolha a pasta dev_flash.", "The PS3 firmware isn't here. Install it in RPCS3 or pick its dev_flash folder."))
             cmd = [sys.executable, g["_folder"] / "lbp1.py", "play", d]
             picked = load_config().get("games", {}).get(gid, {}).get("firmware")
             if picked:
                 cmd.append(f"--firmware={picked}")
             proc, log = start_logged(cmd, d, f"{gid}-play.log")
             PLAYING[gid] = {"proc": proc, "log": log, "started": time.time()}
-            return "Abrindo o jogo…"
+            return tr("Abrindo o jogo…", "Starting the game…")
 
         if action == "stop":
             for table in (PLAYING, JOBS):
                 e = table.get(gid)
                 if e:
                     stop_process(e["proc"])
-            return "Pedido para fechar enviado."
+            return tr("Pedido para fechar enviado.", "Asked it to close.")
 
         if action == "set_firmware":
             path = str(args.get("path", "")).strip()
@@ -379,13 +393,13 @@ def act(gid, action, args):
             if not path:
                 entry.pop("firmware", None)
                 save_config(cfg)
-                return "Firmware: procurando no lugar de sempre do RPCS3."
+                return tr("Firmware: procurando no lugar de sempre do RPCS3.", "Firmware: looking in RPCS3's usual place.")
             p = Path(os.path.expanduser(path))
             if not LBP1.find_firmware(p):
-                raise ApiError("Não achei o firmware nessa pasta. Escolha a dev_flash do RPCS3 (ou a pasta do RPCS3).")
+                raise ApiError(tr("Não achei o firmware nessa pasta. Escolha a dev_flash do RPCS3 (ou a pasta do RPCS3).", "No firmware in that folder. Pick RPCS3's dev_flash (or RPCS3's own folder)."))
             entry["firmware"] = str(p)
             save_config(cfg)
-            return "Firmware definido."
+            return tr("Firmware definido.", "Firmware set.")
 
         if action == "link_disc":
             try:
@@ -398,12 +412,12 @@ def act(gid, action, args):
                 raise ApiError(e.args[1]) from None
             except LBP1.Failed as e:
                 raise ApiError(str(e)) from None
-            return f"Disco {title} ligado."
+            return tr(f"Disco {title} ligado.", f"Disc {title} linked.")
 
         if action == "set_eboot":
             src = Path(os.path.expanduser(str(args.get("path", "")).strip()))
             if not src.is_file():
-                raise ApiError("Arquivo não encontrado.")
+                raise ApiError(tr("Arquivo não encontrado.", "File not found."))
             try:
                 LBP1.check_eboot(src)
             except LBP1.Wrong as e:
@@ -413,41 +427,42 @@ def act(gid, action, args):
             if dst.exists():
                 dst.replace(dst.with_name(f"EBOOT.elf.bak-{time.strftime('%Y%m%d-%H%M%S')}"))
             shutil.copy2(src, dst)
-            return "EBOOT copiado. Agora é só compilar."
+            return tr("EBOOT copiado. Agora é só compilar.", "EBOOT copied. Now build the game.")
 
         if action == "backup":
-            return f"Backup salvo: {backup(g, d).name}"
+            name = backup(g, d).name
+            return tr(f"Backup salvo: {name}", f"Backup saved: {name}")
 
         if action == "restore":
             if running(gid):
-                raise ApiError("Feche o jogo antes de restaurar um save.")
+                raise ApiError(tr("Feche o jogo antes de restaurar um save.", "Close the game before restoring a save."))
             name = Path(str(args.get("name", ""))).name
             arc = BACKUPS / gid / name
             if not name.endswith(".tar.gz") or not arc.is_file():
-                raise ApiError("Backup não encontrado.")
+                raise ApiError(tr("Backup não encontrado.", "Backup not found."))
             return restore(g, d, arc)
 
         if action == "clear_cache":
             if running(gid):
-                raise ApiError("Feche o jogo antes de limpar o cache.")
+                raise ApiError(tr("Feche o jogo antes de limpar o cache.", "Close the game before clearing the cache."))
             if SHADER_CACHE.is_dir():
                 shutil.rmtree(SHADER_CACHE)
-            return "Cache de shaders limpo. Ele é refeito enquanto você joga."
+            return tr("Cache de shaders limpo. Ele é refeito enquanto você joga.", "Shader cache cleared. It's made again while you play.")
 
         if action == "open_dir":
             target = BACKUPS / gid if args.get("what") == "backups" else d
             target.mkdir(parents=True, exist_ok=True)
             open_folder(target)
-            return "Abrindo a pasta."
+            return tr("Abrindo a pasta.", "Opening the folder.")
 
-    raise ApiError("Ação desconhecida.")
+    raise ApiError(tr("Ação desconhecida.", "Unknown action."))
 
 
 def current_title(d):
     sfo = disc_sfo(d)
     t = read_sfo(sfo).get("TITLE_ID") if sfo else None
     if not t:
-        raise ApiError("Ligue o disco do jogo primeiro.")
+        raise ApiError(tr("Ligue o disco do jogo primeiro.", "Link the game's disc first."))
     return t
 
 
@@ -455,7 +470,7 @@ def backup(g, d, tag=""):
     title = current_title(d)
     sd, out = save_paths(d, title)
     if not sd.is_dir() and not out.is_dir():
-        raise ApiError("Ainda não tem save para guardar.")
+        raise ApiError(tr("Ainda não tem save para guardar.", "There's no save to back up yet."))
     bdir = BACKUPS / g["id"]
     bdir.mkdir(parents=True, exist_ok=True)
     arc = bdir / f"{title}-{time.strftime('%Y-%m-%d_%H-%M-%S')}{tag}.tar.gz"
@@ -470,14 +485,14 @@ def backup(g, d, tag=""):
 def restore(g, d, arc):
     title = current_title(d)
     if not arc.name.startswith(title + "-"):
-        raise ApiError("Esse backup é de outra versão do disco.")
+        raise ApiError(tr("Esse backup é de outra versão do disco.", "That backup is from another version of the disc."))
     sd, out = save_paths(d, title)
     with tarfile.open(arc, "r:gz") as tf:
         members = tf.getmembers()
         for m in members:
             top = m.name.split("/", 1)[0]
             if top not in ("savedata", "output") or m.issym() or m.islnk() or ".." in Path(m.name).parts:
-                raise ApiError("Backup com conteúdo inesperado; não restaurei nada.")
+                raise ApiError(tr("Backup com conteúdo inesperado; não restaurei nada.", "That backup holds something unexpected; nothing was restored."))
         # Nothing is deleted: what is there now goes to a backup and to a folder aside.
         if sd.is_dir() or out.is_dir():
             backup(g, d, "-antes-de-restaurar")
@@ -497,7 +512,7 @@ def restore(g, d, arc):
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dst))
     shutil.rmtree(tmp, ignore_errors=True)
-    return f"Save restaurado de {arc.name}. O que estava antes ficou guardado em backups."
+    return tr(f"Save restaurado de {arc.name}. O que estava antes ficou guardado em backups.", f"Save restored from {arc.name}. What was there before is kept in the backups.")
 
 
 # ------------------------------------------------------------------ http ---
@@ -518,6 +533,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
+
+    def set_lang(self):
+        _REQ.lang = ui_lang(self.headers.get("Accept-Language", ""))
+        LBP1.ENGLISH = _REQ.lang == "en"
 
     def authed(self):
         host = self.headers.get("Host", "")
@@ -542,9 +561,10 @@ class Handler(BaseHTTPRequestHandler):
         if not url.path.startswith("/api/"):
             return self.send(404, {"error": "não encontrado"})
         if not self.authed():
-            return self.send(403, {"error": "token inválido"})
+            return self.send(403, {"error": "token inválido / invalid token"})
+        self.set_lang()
         if url.path == "/api/games":
-            return self.send(200, {"games": [status(g) for g in game_defs()]})
+            return self.send(200, {"lang": _REQ.lang, "games": [status(g) for g in game_defs()]})
         if url.path == "/api/log":
             q = parse_qs(url.query)
             name = Path(q.get("name", [""])[0]).name
@@ -565,18 +585,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.authed():
-            return self.send(403, {"error": "token inválido"})
+            return self.send(403, {"error": "token inválido / invalid token"})
+        self.set_lang()
         if urlparse(self.path).path != "/api/action":
             return self.send(404, {"error": "não encontrado"})
         try:
             n = min(int(self.headers.get("Content-Length", "0")), 65536)
             req = json.loads(self.rfile.read(n) or b"{}")
+            if req.get("action") == "set_lang":
+                lang = req.get("args", {}).get("lang")
+                if lang not in ("pt", "en"):
+                    raise ApiError(tr("Idioma desconhecido.", "Unknown language."))
+                cfg = load_config()
+                cfg["lang"] = lang
+                save_config(cfg)
+                self.set_lang()
+                return self.send(200, {"ok": True, "message": tr("Idioma: português.", "Language: English.")})
             msg = act(str(req.get("game", "")), str(req.get("action", "")), req.get("args") or {})
             self.send(200, {"ok": True, "message": msg})
         except ApiError as e:
             self.send(400, {"ok": False, "error": str(e)})
         except Exception as e:  # noqa: BLE001 - shown to the user, not swallowed
-            self.send(500, {"ok": False, "error": f"Erro inesperado: {e}"})
+            self.send(500, {"ok": False, "error": tr(f"Erro inesperado: {e}", f"Unexpected error: {e}")})
 
 
 def migrate_old_names():
@@ -593,7 +623,7 @@ def main():
     migrate_old_names()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{srv.server_address[1]}/#{TOKEN}"
-    print(f"LittleBigPlanet Collection aberto em {url}\nCtrl+C fecha a central (os jogos abertos continuam).", flush=True)
+    print(f"LittleBigPlanet Collection: {url}\nCtrl+C fecha a central / closes the panel (open games keep running).", flush=True)
     if "--no-open" not in sys.argv:
         threading.Timer(0.3, lambda: webbrowser.open(url)).start()
     try:
