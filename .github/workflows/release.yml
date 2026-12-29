@@ -47,8 +47,14 @@ jobs:
       - name: Check the manifest and the code
         run: |
           pip install --quiet jsonschema
-          curl -fsSL -o schema.json https://raw.githubusercontent.com/elripalda/RecompLauncher/main/docs/recomplauncher.schema.json
-          python3 -c "import json,jsonschema; jsonschema.Draft7Validator(json.load(open('schema.json'))).validate(json.load(open('recomplauncher.json'))); print('recomplauncher.json ok')"
+          # GitHub's raw host sometimes answers 429: retry, and only warn if it never comes.
+          if curl -fsSL --retry 6 --retry-all-errors --retry-delay 10 -o schema.json \
+               https://raw.githubusercontent.com/elripalda/RecompLauncher/main/docs/recomplauncher.schema.json; then
+            python3 -c "import json,jsonschema; jsonschema.Draft7Validator(json.load(open('schema.json'))).validate(json.load(open('recomplauncher.json'))); print('recomplauncher.json ok')"
+          else
+            echo "::warning::couldn't download the Recomp Launcher schema; recomplauncher.json not checked"
+            python3 -c "import json; json.load(open('recomplauncher.json')); print('recomplauncher.json parses')"
+          fi
           python3 -m py_compile hub/collection.py hub/app.py games/lbp1/lbp1.py
           python3 hub/app.py --check
       - name: Pack
