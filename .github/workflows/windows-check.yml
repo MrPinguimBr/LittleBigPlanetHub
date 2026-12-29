@@ -30,6 +30,8 @@ jobs:
           call tools\win-env.bat cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_RC_COMPILER=llvm-rc || exit /b 1
           call tools\win-env.bat cmake --build build --target ps3recomp_runtime || exit /b 1
           call tools\win-env.bat ninja -C build -k 0 -t targets all > targets.txt
-          findstr /r /c:"src/port/.*\.obj" targets.txt > port.txt
+          rem cheats.cpp and fn_probe.cpp include ppu_recomp.h, which the lifter writes from the EBOOT.
+          findstr /r /c:"src/port/.*\.obj" targets.txt | findstr /v /c:"cheats.cpp" | findstr /v /c:"fn_probe.cpp" > port.txt
+          type port.txt
           for /f "tokens=1 delims=:" %%o in (port.txt) do call tools\win-env.bat ninja -C build %%o || exit /b 1
           echo runtime and port compiled
