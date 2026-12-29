@@ -147,7 +147,7 @@ pre{margin:0;min-height:3em;max-height:260px;overflow:auto;white-space:pre-wrap;
 "use strict";
 const TOKEN = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
-let games = [], sel = "lbp1", logName = null, logOff = 0, logText = "", logBox = null;
+let APP = false, games = [], sel = "lbp1", logName = null, logOff = 0, logText = "", logBox = null;
 let LANG = (navigator.language || "en").toLowerCase().startsWith("pt") ? "pt" : "en";
 const t = (pt, en) => LANG === "en" ? en : pt;
 const LOCALE = () => LANG === "en" ? "en-US" : "pt-BR";
@@ -162,6 +162,16 @@ function h(tag, attrs = {}, ...kids) {
   }
   for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : String(k));
   return e;
+}
+
+function browse(input, kind, apply, title) {
+  if (!APP) return null;
+  return h("button", {class: "btn small", type: "button", onclick: async () => {
+    try {
+      const r = await api("/api/action", {action: "pick", args: {kind, title}});
+      if (r.path) { input.value = r.path; await apply(r.path); }
+    } catch (e) { toast(e.message, true); }
+  }}, t("Procurar…", "Browse…"));
 }
 
 const regionName = r => ({"EUA": t("EUA", "US"), "Europa": t("Europa", "Europe")})[r] || r;
@@ -225,11 +235,12 @@ function stepsFor(g) {
      what: g.installed ? (g.hub_patches ? t(`Em ${g.dir}, com as mudanças da coleção.`, `In ${g.dir}, with the collection's changes.`) : t(`Em ${g.dir}, mas sem as mudanças da coleção: instale numa pasta nova.`, `In ${g.dir}, but without the collection's changes: install into a new folder.`))
                        : t("Baixa o LittleBigRecomp e aplica as mudanças da coleção. Já tem uma instalação? Escreva a pasta dela.", "Downloads LittleBigRecomp and applies the collection's changes. Have an install already? Type its folder."),
      extra: h("div", {class: "field"}, dirIn,
+       browse(dirIn, "folder", v => action("set_dir", {dir: v}), t("Pasta da instalação", "Install folder")),
        h("button", {class: "btn small", onclick: () => action("set_dir", {dir: dirIn.value})}, t("Usar esta pasta", "Use this folder")),
        !g.installed ? h("button", {class: "btn small", disabled: busy, onclick: () => action("setup")}, t("Instalar", "Install")) : null)},
     {done: !!g.disc, title: t("Ligar o disco", "Link the disc"),
      what: g.disc ? `${g.disc.title_id} (${regionName(g.disc.region)}), ${t("versão", "version")} ${g.disc.version}.` : t("A pasta do seu jogo, a que contém PS3_GAME. Uma .iso precisa ser extraída antes.", "Your game's folder, the one with PS3_GAME in it. Extract an .iso first."),
-     extra: h("div", {class: "field"}, discIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("link_disc", {path: discIn.value})}, t("Ligar", "Link")))},
+     extra: h("div", {class: "field"}, discIn, g.installed ? browse(discIn, "folder", v => action("link_disc", {path: v}), t("A pasta que contém PS3_GAME", "The folder with PS3_GAME in it")) : null, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("link_disc", {path: discIn.value})}, t("Ligar", "Link")))},
     {done: g.eboot, title: t("EBOOT descriptografado", "Decrypted EBOOT"),
      what: g.eboot ? (g.eboot_auto ? t("Achei o .elf que o RPCS3 deixou ao lado do EBOOT.BIN e copiei.", "Found the .elf RPCS3 left beside the EBOOT.BIN and copied it.") : t("game/EBOOT.elf está no lugar.", "game/EBOOT.elf is in place."))
                    : t("Quem descriptografa é o RPCS3, com um clique seu. A coleção acha o resultado sozinha.", "RPCS3 decrypts it, with one click from you. The collection finds the result by itself."),
@@ -243,10 +254,10 @@ function stepsFor(g) {
        h("div", {class: "row", style: "margin-top:8px"},
          g.rpcs3 ? h("button", {class: "btn small", onclick: () => action("open_rpcs3")}, t("Abrir o RPCS3", "Open RPCS3"))
                  : h("button", {class: "btn small", disabled: busy, onclick: () => action("install_rpcs3")}, g.platform === "windows" ? t("Baixar o RPCS3", "Download RPCS3") : t("Instalar o RPCS3", "Install RPCS3"))),
-       h("div", {class: "field"}, ebootIn, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("set_eboot", {path: ebootIn.value})}, t("Usar este .elf", "Use this .elf"))))},
+       h("div", {class: "field"}, ebootIn, g.installed ? browse(ebootIn, "file", v => action("set_eboot", {path: v}), t("O EBOOT.elf descriptografado", "The decrypted EBOOT.elf")) : null, h("button", {class: "btn small", disabled: !g.installed, onclick: () => action("set_eboot", {path: ebootIn.value})}, t("Usar este .elf", "Use this .elf"))))},
     {done: !!g.firmware, title: t("Achar o firmware do PS3", "Find the PS3 firmware"),
      what: g.firmware ? g.firmware : t("Instale o firmware no RPCS3 (File > Install Firmware) ou escreva onde está a pasta dev_flash.", "Install the firmware in RPCS3 (File > Install Firmware) or type where its dev_flash folder is."),
-     extra: h("div", {class: "field"}, fwIn, h("button", {class: "btn small", onclick: () => action("set_firmware", {path: fwIn.value})}, t("Usar", "Use")))},
+     extra: h("div", {class: "field"}, fwIn, browse(fwIn, "folder", v => action("set_firmware", {path: v}), t("A pasta dev_flash do RPCS3", "RPCS3's dev_flash folder")), h("button", {class: "btn small", onclick: () => action("set_firmware", {path: fwIn.value})}, t("Usar", "Use")))},
     {done: g.built, title: t("Compilar", "Build"),
      what: g.built ? t(`Compilado em ${when(g.built_at)}.`, `Built on ${when(g.built_at)}.`) : t("Traduz o EBOOT para C++ e compila. Na primeira vez leva alguns minutos.", "Translates the EBOOT to C++ and compiles it. The first time takes a few minutes."),
      extra: g.installed && g.eboot ? h("div", {class: "row", style: "margin-top:8px"},
@@ -364,7 +375,7 @@ let lastSig = "";
 async function refresh() {
   try {
     const r = await api("/api/games");
-    games = r.games;
+    games = r.games; APP = !!r.app;
     if (r.lang && r.lang !== LANG) { LANG = r.lang; lastSig = ""; }
     chrome();
     const sig = JSON.stringify(games);

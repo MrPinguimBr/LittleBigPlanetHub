@@ -35,10 +35,12 @@ It runs nothing in the background and changes no system settings.
 ## O que tem aqui
 
 ```
-lbpcollection.sh / .cmd  abre a central (Linux / Windows)
-lbp1.sh / .cmd       o programa do LittleBigPlanet: o mesmo que a central e o Recomp Launcher usam
+LittleBigPlanetCollection.exe  o app da coleção no Windows (vem no zip da release)
+lbpcollection.sh / .cmd  abre o app (Linux / Windows)
+lbp1.sh / .cmd       o programa do LittleBigPlanet: o mesmo que o app e o Recomp Launcher usam
 recomplauncher.json  como o Recomp Launcher instala, configura e abre o jogo
-hub/                 a central (Python, sem dependências)
+hub/app.py           o app: a central numa janela própria, sem navegador
+hub/collection.py    o motor da central (Python, sem dependências)
 games/lbp1/
   lbp1.py            instalar, compilar, jogar e o passo de preparação do Recomp Launcher
   game.json          commits fixados, regiões suportadas
@@ -86,15 +88,24 @@ O passo de preparação baixa o LittleBigRecomp, aplica as mudanças da coleçã
 jogo no launcher: código e compilação, saves, configurações e cache de shaders. Resolução, FPS, VSync,
 volume e outras opções aparecem na tela do jogo no launcher.
 
-### Pela central
+### Pelo app da coleção
+
+**Windows:** baixe o `LittleBigPlanetHub-…-Windows-x64.zip` da
+[última release](https://github.com/MrPinguimBr/LittleBigPlanetHub/releases/latest), extraia numa pasta
+e abra o **`LittleBigPlanetCollection.exe`**. Ele usa o Microsoft Edge WebView2, que o Windows 10 e 11 já têm.
+
+**Linux:** baixe o `LittleBigPlanetHub-…-Linux-x64.tar.gz` (ou clone o repositório) e abra:
 
 ```sh
-git clone https://github.com/MrPinguimBr/LittleBigPlanetHub
-cd LittleBigPlanetHub
-./lbpcollection.sh    # Windows: lbpcollection.cmd
+./lbpcollection.sh            # abre o app
+./lbpcollection.sh --atalho   # põe o app no menu de aplicativos
 ```
 
-A central abre no navegador e mostra o próximo passo:
+No Linux o app usa o WebKitGTK do sistema (CachyOS/Arch: `sudo pacman -S webkit2gtk-4.1 python-gobject`;
+Ubuntu: `sudo apt install gir1.2-webkit2-4.1 python3-gi`).
+
+O app abre numa janela própria e mostra o próximo passo. Os campos de pasta e de arquivo têm o botão
+**Procurar…**, que abre a janela de escolha do sistema:
 
 1. **Instalar**: baixa o LittleBigRecomp e o ps3recomp nos commits fixados e aplica os patches
    (padrão: `~/recomps/LittleBigRecomp`). Já tem uma instalação? Só coloque a pasta e clique em "Usar pasta".
@@ -104,7 +115,7 @@ A central abre no navegador e mostra o próximo passo:
 4. **Compilar**: na primeira vez leva alguns minutos.
 5. **Jogar**. Dentro do jogo, **F1** abre o menu de configurações.
 
-Na central também dá para fazer backup e restaurar saves (nada é apagado: o save atual
+No app também dá para fazer backup e restaurar saves (nada é apagado: o save atual
 vira um backup antes) e limpar o cache de shaders.
 
 ### O que precisa estar instalado para compilar
@@ -121,7 +132,7 @@ sudo pacman -S --needed git python clang cmake ninja pkgconf vulkan-headers vulk
 A central e o `lbp1.cmd` usam as ferramentas do próprio projeto (`tools\relift.py` e `tools\build.bat`)
 e ligam o disco por uma *junction*, que não precisa de administrador.
 
-Sem a central, dá para fazer tudo no terminal: `lbp1.sh setup <pasta>`, `lbp1.sh build <pasta>` e
+Sem o app, dá para fazer tudo no terminal: `lbp1.sh setup <pasta>`, `lbp1.sh build <pasta>` e
 `lbp1.sh play <pasta>` (no Windows, `lbp1.cmd`).
 
 > O caminho do Windows foi escrito seguindo as ferramentas do projeto original, mas ainda não foi
@@ -129,9 +140,9 @@ Sem a central, dá para fazer tudo no terminal: `lbp1.sh setup <pasta>`, `lbp1.s
 
 ### Segurança
 
-A central só escuta em `127.0.0.1` e cada aberta gera um token aleatório que vai
-no endereço (depois do `#`). Toda chamada precisa desse token num cabeçalho, então
-outro site aberto no navegador não consegue mandar comandos. Ela só conhece ações
+O motor da central só escuta em `127.0.0.1` e cada vez que o app abre gera um token aleatório.
+Toda chamada precisa desse token num cabeçalho, então nenhum site nem outro programa consegue mandar
+comandos para ele. Ele só conhece ações
 fixas (instalar, compilar, jogar, ligar disco, copiar EBOOT, backup/restauração, limpar cache);
 não existe jeito de rodar um comando qualquer por ela.
 

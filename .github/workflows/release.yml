@@ -1,37 +1,76 @@
 # A tag v* makes the release RecompLauncher installs from: one file per system, recomplauncher.json on top.
+# The file names follow the Recomp Launcher catalog's patterns for this project:
+#   LittleBigPlanetHub-*-Windows-x64.zip   and   LittleBigPlanetHub-*-Linux-x64.tar.gz
+# (releases named otherwise are invisible to it, and it keeps offering the last one that matched).
 name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
+  app-windows:
+    # The collection's app for Windows: hub/app.py with pywebview (Edge WebView2), in one .exe.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build LittleBigPlanetCollection.exe
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pyinstaller pywebview pillow
+          python -c "from PIL import Image; Image.open('hub/icon.png').save('icon.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          python -m PyInstaller --noconfirm --onefile --windowed --name LittleBigPlanetCollection `
+            --icon icon.ico --exclude-module collection --collect-all webview hub/app.py
+          Copy-Item dist/LittleBigPlanetCollection.exe .
+          # A windowed .exe: wait for it and read its exit code (its report goes to check.txt).
+          $env:LBP_CHECK_OUT = "check.txt"
+          $p = Start-Process -FilePath ./LittleBigPlanetCollection.exe -ArgumentList "--check" -Wait -PassThru
+          Get-Content check.txt | Out-Host
+          if ($p.ExitCode -ne 0) { throw "the app's self-check failed ($($p.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-windows
+          path: LittleBigPlanetCollection.exe
+
   release:
+    needs: app-windows
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
-      - name: Check the manifest
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-windows
+      - name: Check the manifest and the code
         run: |
           pip install --quiet jsonschema
           curl -fsSL -o schema.json https://raw.githubusercontent.com/elripalda/RecompLauncher/main/docs/recomplauncher.schema.json
           python3 -c "import json,jsonschema; jsonschema.Draft7Validator(json.load(open('schema.json'))).validate(json.load(open('recomplauncher.json'))); print('recomplauncher.json ok')"
-          python3 -m py_compile hub/collection.py games/lbp1/lbp1.py
+          python3 -m py_compile hub/collection.py hub/app.py games/lbp1/lbp1.py
+          python3 hub/app.py --check
       - name: Pack
         run: |
           set -e
           V="${GITHUB_REF_NAME}"
-          N="LittleBigPlanetCollection-${V}"
-          mkdir -p "stage/$N" dist
-          cp -r recomplauncher.json lbp1.sh lbp1.cmd lbpcollection.sh lbpcollection.cmd hub games README.md "stage/$N/"
-          find "stage/$N" -name __pycache__ -prune -exec rm -rf {} +
-          chmod +x "stage/$N/lbp1.sh" "stage/$N/lbpcollection.sh" "stage/$N/games/lbp1/lbp1.py" "stage/$N/games/lbp1/setup.sh"
-          (cd stage && zip -qr "../dist/$N-Windows-x64.zip" "$N")
-          tar -C stage -czf "dist/$N-Linux-x64.tar.gz" "$N"
+          N="LittleBigPlanetHub-${V}"
+          mkdir -p stage/win stage/linux dist
+          for d in stage/win stage/linux; do
+            cp -r recomplauncher.json lbp1.sh lbp1.cmd lbpcollection.sh lbpcollection.cmd hub games README.md "$d/"
+            find "$d" -name __pycache__ -prune -exec rm -rf {} +
+          done
+          cp LittleBigPlanetCollection.exe stage/win/
+          chmod +x stage/linux/lbp1.sh stage/linux/lbpcollection.sh stage/linux/hub/app.py stage/linux/games/lbp1/lbp1.py stage/linux/games/lbp1/setup.sh
+          # Files at the top of each archive, recomplauncher.json beside the programs.
+          (cd stage/win && zip -qr "../../dist/$N-Windows-x64.zip" .)
+          tar -C stage/linux -czf "dist/$N-Linux-x64.tar.gz" .
           (cd dist && sha256sum * > SHA256SUMS.sha256)
           ls -l dist
       - name: Publish
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --title "LittleBigPlanet Collection $GITHUB_REF_NAME" \
-            --notes "Baixe o zip (Windows) ou o tar.gz (Linux), ou instale pelo Recomp Launcher. Você precisa do seu próprio disco, do EBOOT descriptografado e do firmware do RPCS3."
+          gh release create "$GITHUB_REF_NAME" dist/* --title "LittleBigPlanet Collection $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md

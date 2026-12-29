@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""LittleBigPlanet Collection: a small local control panel for the LittleBigPlanet recompilations.
+"""LittleBigPlanet Collection: the panel's engine.
 
-Runs a web server on 127.0.0.1 only and opens the panel in the browser. Every
-API call must carry the session's random token (sent in a header, which other
-sites open in the same browser cannot add), so nothing but this panel can tell
-it to build, play or move saves. Only the fixed actions below exist: there is
-no way to run an arbitrary command through it.
+The app (hub/app.py, or LittleBigPlanetCollection.exe on Windows) shows the panel
+in its own window; this module serves it on 127.0.0.1 only. Every API call must
+carry the session's random token (sent in a header), so nothing but the panel
+can tell it to build, play or move saves. Only the fixed actions below exist:
+there is no way to run an arbitrary command through it.
 
-    python3 hub/collection.py            # opens the panel
-    python3 hub/collection.py --no-open  # prints the address instead
+    python3 hub/app.py                    # the app
+    python3 hub/collection.py --no-open   # just the server, prints the address
 """
 import importlib.util
 import json
@@ -35,6 +35,22 @@ BACKUPS = Path.home() / "LittleBigPlanetCollection" / "backups"
 SHADER_CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "littlebigrecomp" / "spirv"
 TOKEN = secrets.token_urlsafe(24)
 WINDOWS = os.name == "nt"
+# The app sets this to its native file dialog: picker(kind, title) -> path or None,
+# kind "folder" or "file". Without the app there is no dialog and paths are typed.
+PICKER = None
+
+
+def python_cmd():
+    """The Python that runs a game's script. In the Windows app (a frozen .exe)
+    sys.executable is the app itself, so the system's Python is used, the same one
+    lbp1.cmd and the Recomp Launcher use."""
+    if not getattr(sys, "frozen", False):
+        return [sys.executable]
+    for cmd in (["py", "-3"], ["python3"], ["python"]):
+        if shutil.which(cmd[0]):
+            return cmd
+    raise ApiError(tr("Falta o Python 3 (3.10 ou mais novo). Instale em https://www.python.org/downloads/ marcando \"Add python.exe to PATH\" e abra a coleção de novo.",
+                      "Python 3 (3.10 or newer) is missing. Install it from https://www.python.org/downloads/ with \"Add python.exe to PATH\" ticked, then open the collection again."))
 
 
 def load_game_module(gid):
@@ -327,21 +343,21 @@ def act(gid, action, args):
         if action == "setup":
             if d.exists():
                 raise ApiError(tr(f"{d} já existe. Para usar uma instalação que já está aí, só defina a pasta.", f"{d} already exists. To use an install that's there, just set the folder."))
-            proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "setup", d], ROOT, f"{gid}-setup.log")
+            proc, log = start_logged([*python_cmd(), g["_folder"] / "lbp1.py", "setup", d], ROOT, f"{gid}-setup.log")
             JOBS[gid] = {"name": "setup", "proc": proc, "log": log, "started": time.time()}
             return tr("Instalando…", "Installing…")
 
         if action == "build":
             if running(gid):
                 raise ApiError(tr("Feche o jogo antes de compilar.", "Close the game before building."))
-            proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "build", d], d, f"{gid}-build.log")
+            proc, log = start_logged([*python_cmd(), g["_folder"] / "lbp1.py", "build", d], d, f"{gid}-build.log")
             JOBS[gid] = {"name": "build", "proc": proc, "log": log, "started": time.time()}
             return tr("Compilando…", "Building…")
 
         if action == "levels":
             if running(gid):
                 raise ApiError(tr("Feche o jogo antes de montar a lista de níveis.", "Close the game before making the level list."))
-            proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "levels", d], d, f"{gid}-levels.log")
+            proc, log = start_logged([*python_cmd(), g["_folder"] / "lbp1.py", "levels", d], d, f"{gid}-levels.log")
             JOBS[gid] = {"name": "levels", "proc": proc, "log": log, "started": time.time()}
             return tr("Montando a lista de níveis da comunidade…", "Making the community level list…")
 
@@ -350,7 +366,7 @@ def act(gid, action, args):
                 import webbrowser
                 webbrowser.open(LBP1.RPCS3_DOWNLOAD_PAGE)
                 return tr("Abri a página de download do RPCS3: extraia o .7z numa pasta chamada rpcs3.", "Opened RPCS3's download page: extract the .7z to a folder named rpcs3.")
-            proc, log = start_logged([sys.executable, g["_folder"] / "lbp1.py", "get-rpcs3"], ROOT, f"{gid}-rpcs3.log")
+            proc, log = start_logged([*python_cmd(), g["_folder"] / "lbp1.py", "get-rpcs3"], ROOT, f"{gid}-rpcs3.log")
             JOBS[gid] = {"name": "rpcs3", "proc": proc, "log": log, "started": time.time()}
             return tr("Baixando o RPCS3 oficial…", "Downloading the official RPCS3…")
 
@@ -371,7 +387,7 @@ def act(gid, action, args):
                 raise ApiError(tr("Compile o jogo primeiro.", "Build the game first."))
             if not firmware_of(gid):
                 raise ApiError(tr("Não achei o firmware do PS3. Instale-o no RPCS3 ou escolha a pasta dev_flash.", "The PS3 firmware isn't here. Install it in RPCS3 or pick its dev_flash folder."))
-            cmd = [sys.executable, g["_folder"] / "lbp1.py", "play", d]
+            cmd = [*python_cmd(), g["_folder"] / "lbp1.py", "play", d]
             picked = load_config().get("games", {}).get(gid, {}).get("firmware")
             if picked:
                 cmd.append(f"--firmware={picked}")
@@ -573,7 +589,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "token inválido / invalid token"})
         self.set_lang()
         if url.path == "/api/games":
-            return self.send(200, {"lang": _REQ.lang, "games": [status(g) for g in game_defs()]})
+            return self.send(200, {"lang": _REQ.lang, "app": PICKER is not None,
+                                   "games": [status(g) for g in game_defs()]})
         if url.path == "/api/log":
             q = parse_qs(url.query)
             name = Path(q.get("name", [""])[0]).name
@@ -610,6 +627,13 @@ class Handler(BaseHTTPRequestHandler):
                 save_config(cfg)
                 self.set_lang()
                 return self.send(200, {"ok": True, "message": tr("Idioma: português.", "Language: English.")})
+            if req.get("action") == "pick":
+                a = req.get("args") or {}
+                kind = "file" if a.get("kind") == "file" else "folder"
+                if PICKER is None:
+                    raise ApiError(tr("Escolher pela janela só funciona no app da coleção.", "Picking in a window only works in the collection's app."))
+                path = PICKER(kind, str(a.get("title") or ""))
+                return self.send(200, {"ok": True, "path": path or ""})
             msg = act(str(req.get("game", "")), str(req.get("action", "")), req.get("args") or {})
             self.send(200, {"ok": True, "message": msg})
         except ApiError as e:
@@ -628,10 +652,24 @@ def migrate_old_names():
             shutil.move(str(old), str(new))
 
 
-def main():
+def make_server():
+    """The panel's server on a free port of 127.0.0.1, and the address the window opens."""
     migrate_old_names()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    url = f"http://127.0.0.1:{srv.server_address[1]}/#{TOKEN}"
+    srv.daemon_threads = True
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}/#{TOKEN}"
+
+
+def stop_jobs():
+    """The app's window closed: tasks it started stop with it (open games keep running)."""
+    for job in list(JOBS.values()):
+        proc = job.get("proc")
+        if proc and proc.poll() is None:
+            stop_process(proc)
+
+
+def main():
+    srv, url = make_server()
     print(f"LittleBigPlanet Collection: {url}\nCtrl+C fecha a central / closes the panel (open games keep running).", flush=True)
     if "--no-open" not in sys.argv:
         threading.Timer(0.3, lambda: webbrowser.open(url)).start()
