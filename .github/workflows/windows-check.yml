@@ -1,0 +1,35 @@
+# The Windows half of LittleBigPlanet 1, checked on a real Windows without the game:
+# lbp1.py installs LittleBigRecomp and ps3recomp at the pinned commits with this collection's
+# patches, and the runtime and the port's own code compile with clang-cl, as on a player's PC.
+# (The EBOOT is the player's: nothing of the game is here, so the game itself isn't linked.)
+name: windows-check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["games/lbp1/**", "lbp1.cmd", ".github/workflows/windows-check.yml"]
+jobs:
+  lbp1:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install (lbp1.py setup)
+        shell: cmd
+        run: lbp1.cmd setup C:\lbr
+      - name: Configure and compile the runtime and the port
+        shell: cmd
+        run: |
+          cd /d C:\lbr
+          python -m pip install --quiet ninja
+          rem src/recomp comes from the player's EBOOT: a stand-in lets CMake configure.
+          if not exist src\recomp mkdir src\recomp
+          echo // stand-in > src\recomp\stub.cpp
+          call tools\win-env.bat cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_RC_COMPILER=llvm-rc || exit /b 1
+          call tools\win-env.bat cmake --build build --target ps3recomp_runtime || exit /b 1
+          call tools\win-env.bat ninja -C build -k 0 -t targets all > targets.txt
+          findstr /r /c:"src/port/.*\.obj" targets.txt > port.txt
+          for /f "tokens=1 delims=:" %%o in (port.txt) do call tools\win-env.bat ninja -C build %%o || exit /b 1
+          echo runtime and port compiled
